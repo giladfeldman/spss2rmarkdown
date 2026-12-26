@@ -13,7 +13,8 @@ generate_rmd(
   options = list(),
   base_name = NULL,
   conversion_notes = list(),
-  secondary_sav_files = character()
+  secondary_sav_files = character(),
+  report_title = NULL
 )
 }
 \arguments{
@@ -38,9 +39,15 @@ in the generated document}
 uploaded alongside the primary one. Row-aligned files are merged into
 \code{data}; a row-count mismatch is skipped with a note rather than
 positionally cbind-ed (which would misalign rows).}
+
+\item{report_title}{Optional title shown at the top of the report (for a
+web job, the user's own file name); defaults to \code{base_name}}
 }
 \value{
-List with rmd_path and data_path
+List with \code{rmd_path}, \code{data_path} and \code{ledger}, the record of what
+became of every directive of the syntax file (see
+\code{\link[=spss_conversion_ledger]{spss_conversion_ledger()}}); pass it to \code{\link[=conversion_result]{conversion_result()}} together
+with the counts \code{\link[=read_status_marker]{read_status_marker()}} reads from the rendered report.
 }
 \description{
 Creates a complete R Markdown document from parsed and converted SPSS

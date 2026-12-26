@@ -16,7 +16,7 @@ Normalized variable names
 ASCII punctuation (spaces, parens, hyphens, ...) collapses to "." as before.
 NON-ASCII letters (Hebrew/Cyrillic/accented, common in international .sav
 files) are mapped to a deterministic per-codepoint token "\emph{UXXXX}" instead of
-a bare "." — otherwise distinct names that differ ONLY by a non-ASCII letter
+a bare "." -- otherwise distinct names that differ ONLY by a non-ASCII letter
 (e.g. Hebrew \verb{TV<aleph>1} / \verb{TV<bet>1} / \verb{TV<gimel>1}) would all collapse to
 the same \code{TV.1}, producing DUPLICATE column names. dplyr then aborts every
 downstream transform with "Can't transform a data frame with duplicate

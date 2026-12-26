@@ -1,4 +1,4 @@
-# R-0008 (cross-project, from STATA2Rmarkdown's find_unquoted_word): SPSS `IF`
+# (from STATA2Rmarkdown's find_unquoted_word): SPSS `IF`
 # condition parsing must be quote-aware. The old lazy regex `\\((.+?)\\)\\s*(\\w+)
 # \\s*=\\s*(.+)` finds the FIRST ")" after which a `word = expr` tail matches.
 # Usually backtracking lands on the real close-paren — but when a quoted string

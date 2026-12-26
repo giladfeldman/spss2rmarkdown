@@ -2,7 +2,7 @@
 % Please edit documentation in R/syntax_converter.R
 \name{spss_invalid_ident_note}
 \alias{spss_invalid_ident_note}
-\title{Build the "not a static R identifier" NOTE fallback (cross-project rec R-0009)}
+\title{Build the "not a static R identifier" NOTE fallback}
 \usage{
 spss_invalid_ident_note(command, raw, analysis_type, extra = list())
 }

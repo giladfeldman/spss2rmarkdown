@@ -1,4 +1,79 @@
+# spss2rmarkdown 0.4.0
+
+Numbers that change:
+
+* One-sample `T-TEST` tests against `/TESTVAL` (it tested against 0) and analyses every variable.
+* `MISSING VALUES` in the syntax applies a range together with single values, every variable
+  group, `TO` and `ALL` (only the first value of the first group was applied).
+* `MEANS ... BY` reports the mean within each group (it reported the pooled mean and treated
+  the grouping variable as a second dependent variable).
+* `ONEWAY` analyses every dependent variable before `BY` (only the first).
+* `SELECT IF` is applied when written `SEL IF` and when its condition has several
+  parenthesised groups.
+* `RND` rounds halves away from zero and `RND(x, m)` rounds to a multiple of `m`; `SUM` of
+  arguments that are all missing is missing (it was 0); `MOD` now converts.
+
+Status and safety:
+
+* Every report has a "Conversion status" section naming each command it does not follow as
+  written, and a closing count of analyses that failed while knitting. `generate_rmd()` returns
+  the record as `ledger`; `conversion_result()` gives the overall status. New exports:
+  `spss_conversion_ledger()`, `conversion_result()`, `result_to_list()`, `read_status_marker()`,
+  `new_ledger()`, `ledger_register()`, `ledger_resolve()`, `generate_status_section()`,
+  `generate_status_chunks()`, and the escaping functions `esc_r_string()`, `esc_r_name()`,
+  `esc_r_comment()`, `esc_markdown()`, `esc_verbatim()`, `esc_yaml()`, `esc_html()`.
+* Text from the syntax file, the data file and file names reaches the report only through an
+  escaping function: the title, the original-syntax blocks (now verbatim blocks without a
+  code fence), table cells, error messages, comments and string literals.
+* A `RECODE` value specification the converter cannot read stops that command instead of
+  being dropped.
+* Also reported in the status instead of passing as converted: a subcommand written in
+  abbreviated form or given twice, `REGRESSION /MISSING` other than `LISTWISE`, every
+  `# NOTE [SPSS]` the converter writes into the code, `MEANS`/`EXAMINE` with several `BY`
+  variables, a second `MISSING VALUES` for the same variable, a command that names a value
+  declared missing (`RECODE y (99=0)`, `SYSMIS(y)`), `FILTER` with `AGGREGATE` or
+  `DESCRIPTIVES /SAVE`, `RECODE (CONVERT)`, `FACTOR`, `PAIRS ... WITH` without `(PAIRED)`,
+  and the reference category of `LOGISTIC REGRESSION /CATEGORICAL`.
+* A `GET FILE`, `GET DATA` or `IMPORT` that names a data file the report does not read is
+  reported as not converted (the report was built on another uploaded file and passed as
+  complete). `spss_conversion_ledger()` takes the files the report reads as `data_files`.
+  A second data file counts as read only when the syntax switches between files.
+* Parentheses inside the arguments of `MEAN()`, `SUM()`, `MIN()`, `MAX()`, `ANY()`, `RANGE()`,
+  `NVALID()`, `NMISS()` stop the conversion of that command (they produced valid R with a
+  different meaning); so does `COUNT` with several value lists.
+* Author ORCID corrected in `DESCRIPTION`, `CITATION.cff` and the package help page.
+* `/MISSING=LISTWISE INCLUDE` on `REGRESSION` is reported: cases with declared
+  missing values are left out of the model, not included.
+
 # spss2rmarkdown 0.3.0
+
+## Report output fixes (2026-10-31)
+
+* Table rows whose first cell is blank (the Welch row of a t-test; the df, p-value and
+  confidence-interval rows of a correlation matrix) no longer shift one column left.
+  jmv's `<sub>` / `<sup>` markup in table notes renders as markup, and "1.1e +9" renders as "1.1e+9".
+* `FREQUENCIES` now prints a frequency table per variable, with SPSS value labels as row names,
+  instead of a descriptives table of the category codes. `/STATISTICS` and `/FORMAT=NOTABLE` are honoured.
+* `DESCRIPTIVES` prints only the statistics requested (default: N, mean, SD, minimum, maximum),
+  and no longer adds empty "Extreme values" tables.
+* `generate_rmd()` gains `report_title`, so a report can be titled with the user's own file name.
+
+## Documentation (2026-09-27)
+
+* README rewritten from the source: every exported function, the full list of supported,
+  skipped and unconverted SPSS commands with the R engine each maps to, the expression
+  translation table, the `SPSS_TRANSFORMS_PER_CHUNK` environment variable, output layout,
+  limitations, citation and contributing. It corrects several stale claims: the install line
+  used a `subdir` that does not exist in this repository; `MIXED` was listed as converted with
+  `afex` (it is not converted); `PROCESS` and `DO IF` were listed as supported (they are not);
+  `FACTOR` was listed under `jmv::efa` (it uses `psych`); and "APA 7 helpers" were advertised
+  although none is exported.
+* Added `CITATION.cff` and `CONTRIBUTING.md`.
+* `tools/check_docs_coverage.R` fails when an export, environment variable, option or SPSS
+  command name (derived from the parser and converter by `tools/docs_surface_extra.R`) is
+  missing from the README, when `DESCRIPTION`, `NEWS.md` and `CITATION.cff` disagree on the version, or
+  when the README Quickstart does not run; `tests/testthat/test-docs-coverage.R` pins it
+  two-sided.
 
 Twelve commits of fixes since 0.2.0 (2026-08-04). Several changed *values* or
 suppressed output entirely rather than raising an error, so any script using the
@@ -43,7 +118,7 @@ affected commands should be re-run.
 * `$CASENUM`, SPSS's per-case sequential row number, translates to
   `dplyr::row_number()` (previously only `$SYSMIS` among bare-`$` system
   variables was handled; a bare `$CASENUM` leaked through and broke the
-  generated R the same way `$SYSMIS` used to, R-0096). The substitution emits
+  generated R the same way `$SYSMIS` used to). The substitution emits
   a `# NOTE [SPSS]` caveat comment above the generated line, because
   `row_number()` only matches true SPSS `$CASENUM` semantics when no
   `SELECT IF`/`FILTER`/`SORT CASES`/`SPLIT FILE` precedes the reference in the
@@ -110,8 +185,7 @@ using the affected forms should be re-run.
 # spss2rmarkdown 0.1.2
 
 * Validate every generated R identifier through `is_valid_r_ident()` before
-  interpolating it as a bare name into generated R (cross-project rec R-0009,
-  ported from STATA2Rmarkdown). COMPUTE / IF / RECODE now emit a
+  interpolating it as a bare name into generated R (ported from STATA2Rmarkdown). COMPUTE / IF / RECODE now emit a
   `# NOTE [SPSS]: ...` comment instead of unparseable `dplyr::mutate( = ...)`
   when a target fails to normalize to a valid identifier (e.g. an unexpanded
   macro that collapses to "").
@@ -119,8 +193,8 @@ using the affected forms should be re-run.
 # spss2rmarkdown 0.1.1
 
 * Quote-aware SPSS `IF` condition parsing: an in-string `") word ="` inside a
-  quoted literal no longer mis-splits the condition and target (cross-project
-  rec R-0008, ported from STATA2Rmarkdown's `find_unquoted_word`).
+  quoted literal no longer mis-splits the condition and target (ported
+  from STATA2Rmarkdown's `find_unquoted_word`).
 
 # spss2rmarkdown 0.1.0
 

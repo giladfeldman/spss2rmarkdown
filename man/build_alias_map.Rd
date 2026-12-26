@@ -20,10 +20,10 @@ through:
 }
 \details{
 \itemize{
-\item \verb{RECODE old INTO new} — both names appear together,
-\item \verb{VARIABLE LABELS varname 'Long form'} — a label hints at the full name
+\item \verb{RECODE old INTO new} -- both names appear together,
+\item \verb{VARIABLE LABELS varname 'Long form'} -- a label hints at the full name
 (we record the literal varname rather than guessing),
-\item \verb{RENAME VARIABLES (old=new)} — explicit rename pair.
+\item \verb{RENAME VARIABLES (old=new)} -- explicit rename pair.
 }
 
 We collect every name that appears in the script and return a unique,

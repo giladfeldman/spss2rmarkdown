@@ -1,8 +1,8 @@
 Package: spss2rmarkdown
 Title: Convert SPSS Syntax Files to Reproducible R Markdown Reports
-Version: 0.3.0
+Version: 0.4.0
 Authors@R: person("Gilad", "Feldman", email = "giladfel@gmail.com",
-                  role = c("aut", "cre"), comment = c(ORCID = "0000-0003-2990-8997"))
+                  role = c("aut", "cre"), comment = c(ORCID = "0000-0003-2812-6599"))
 Description: Converts SPSS .sps syntax files and .sav data files into reproducible
     R Markdown reports. Parses 60+ SPSS commands, translates them to equivalent R
     code using the jmv package, and generates formatted R Markdown documents with
@@ -21,6 +21,7 @@ Suggests:
     rmarkdown (>= 2.20),
     jmv,
     withr,
+    callr,
     olsrr,
     ppcor,
     lubridate,
@@ -36,6 +37,7 @@ Suggests:
     modelsummary,
     kableExtra,
     testthat (>= 3.0.0),
+    yaml,
     vctrs,
     shiny,
     knitr

@@ -78,6 +78,9 @@ test_that("Full pipeline works on testdata (normality experiment)", {
   } else {
     scan_content <- rmd_content
   }
+  # The hidden setup chunk starts the knit-time record with two empty vectors
+  # (`.s2r_knit$failed <- character(0)`); that is code too, not a leaked value.
+  scan_content <- scan_content[!grepl("^\\.s2r_knit\\$(failed|notes) <- character\\(0\\)$", scan_content)]
   scan_text <- paste(scan_content, collapse = "\n")
 
   # Should not contain character(0) or NULL leaks

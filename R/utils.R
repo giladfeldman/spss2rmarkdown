@@ -14,11 +14,9 @@ utils::globalVariables(c(".data", "se", "ci_width"))
 #' @param var Variable name
 #' @return Properly quoted variable name
 quote_var <- function(var) {
-  if (grepl("[^a-zA-Z0-9_.]", var) || grepl("^[0-9]", var)) {
-    paste0("`", var, "`")
-  } else {
-    var
-  }
+  # One rule for writing a name into R code: esc_r_name() (escape.R). The old
+  # body wrapped the name in backticks without escaping a backtick inside it.
+  esc_r_name(var)
 }
 
 #' Create output directory with timestamp

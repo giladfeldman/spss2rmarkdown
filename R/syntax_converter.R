@@ -93,10 +93,7 @@ convert_all_commands <- function(parsed_commands, sav_info, all_var_names = NULL
       # SPSS source becomes a multi-line R comment. Without this, continuation
       # lines leak into R's parser and produce cascade parse errors at knit
       # time (e.g. "/", ",", ")" tokens that are valid in SPSS but not in R).
-      raw_commented <- paste0(
-        "# ",
-        gsub("\n", "\n# ", cmd$raw %||% "(empty)", fixed = TRUE)
-      )
+      raw_commented <- esc_r_comment(cmd$raw %||% "(empty)")
       result <- list(
         r_code = paste0(
           "# Unsupported: SPSS ", reason,
@@ -320,7 +317,7 @@ convert_spss_to_r <- function(parsed_command, sav_info, all_var_names = NULL) {
     #   list(kind="COMPUTE", expr=...)            -> column = (expr)
     #   list(kind="IF", cond=..., expr=...)        -> column = if_else(cond, expr, NA)
     # The IF form must reconstruct the conditional, not just the RHS value, or the
-    # recomputed column is constant and the filter is a no-op (R-0042).
+    # recomputed column is constant and the filter is a no-op.
     recompute_line <- ""
     fdef <- parsed_command$filter_expr
     if (is.list(fdef) && !is.null(fdef$kind)) {
@@ -428,19 +425,28 @@ convert_descriptives <- function(parsed, sav_info) {
     )
   }
 
+  # Only the statistics the syntax asks for (SPSS DESCRIPTIVES default: N, mean,
+  # SD, minimum, maximum). jmv switches median / skewness / kurtosis / missing on
+  # by itself when told nothing, so each one is stated.
+  st <- .spss_stat_flags(parsed$raw, kind = "DESCRIPTIVES")
   jmv_call <- glue::glue('
 jmv::descriptives(
   data = data,
   vars = {vars_str},
   freq = FALSE,
-  mean = TRUE,
-  median = TRUE,
-  sd = TRUE,
-  min = TRUE,
-  max = TRUE,
-  skew = TRUE,
-  kurt = TRUE,
-  missing = TRUE
+  n = TRUE,
+  missing = FALSE,
+  mean = {st$mean},
+  se = {st$se},
+  median = FALSE,
+  sd = {st$sd},
+  variance = {st$variance},
+  range = {st$range},
+  min = {st$min},
+  max = {st$max},
+  sum = {st$sum},
+  skew = {st$skew},
+  kurt = {st$kurt}
 )')
 
   if (has_save) {
@@ -478,15 +484,71 @@ convert_frequencies <- function(parsed, sav_info) {
            " requested; jmv has no equivalent, so none is drawn.")
   } else ""
 
-  r_code <- glue::glue('
+  txt <- .spss_sub_text(parsed$raw)
+  notable <- .spss_sub_has(txt, "FORMAT", "NOTABLE")
+  st <- .spss_stat_flags(parsed$raw, kind = "FREQUENCIES")
+  any_stat <- any(unlist(st) == "TRUE")
+
+  # jmv tabulates NOMINAL variables only, and the data reaches the analysis with
+  # category codes as plain numbers (labels stripped for jmv's sake), so handing
+  # jmv the data as-is gave a mean of the code and no frequency table at all.
+  # The tables are therefore built from a copy in which each variable is a
+  # factor whose levels carry the SPSS value labels. The statistics SPSS prints
+  # beside them (/STATISTICS) and the histogram need the original numbers, so
+  # they come from a second call on the untouched data.
+  tables_call <- glue::glue('
 jmv::descriptives(
-  data = data,
-  vars = {vars_str},
-  freq = TRUE,
-  hist = {toupper(charts$hist)},
-  dens = FALSE,
-  bar = {toupper(charts$bar)}
-){pie_note}')
+    data = .fdat,
+    vars = {vars_str},
+    freq = {toupper(!notable)},
+    n = TRUE,
+    missing = TRUE,
+    mean = FALSE,
+    median = FALSE,
+    sd = FALSE,
+    min = FALSE,
+    max = FALSE,
+    hist = FALSE,
+    dens = FALSE,
+    bar = {toupper(charts$bar)}
+  )')
+  stats_call <- if (any_stat || isTRUE(charts$hist)) glue::glue(',
+  jmv::descriptives(
+    data = data,
+    vars = {vars_str},
+    freq = FALSE,
+    n = FALSE,
+    missing = FALSE,
+    mean = {st$mean},
+    se = {st$se},
+    median = {st$median},
+    mode = {st$mode},
+    sd = {st$sd},
+    variance = {st$variance},
+    range = {st$range},
+    min = {st$min},
+    max = {st$max},
+    sum = {st$sum},
+    skew = {st$skew},
+    kurt = {st$kurt},
+    hist = {toupper(charts$hist)},
+    dens = FALSE,
+    bar = FALSE
+  )') else ""
+
+  # paste0, not glue: the template is full of literal braces.
+  r_code <- paste0(
+    "local({
+",
+    "  .fdat <- data
+",
+    "  for (.v in ", vars_str, ") if (.v %in% names(.fdat)) ",
+    ".fdat[[.v]] <- .s2r_value_factor(.fdat[[.v]])
+",
+    "  list(
+  ", tables_call, stats_call, "
+  )
+})", pie_note)
 
   list(r_code = r_code, packages = "jmv",
        analysis_type = "Frequencies", variables = vars)
@@ -955,11 +1017,22 @@ jmv::ttestPS(
       return(list(r_code = "# T-TEST: No dependent variable found",
                   packages = character(), analysis_type = "T-Test"))
     }
+    # /TESTVAL is the value the mean is tested against, and every variable of
+    # /VARIABLES gets its own test. A test against 0 of the first variable only
+    # is a different analysis with a plausible-looking t and p.
+    tv_m <- regmatches(parsed$raw, regexec(
+      "\\bTESTVAL\\s*=?\\s*([-+]?(?:[0-9]+[.]?[0-9]*|[.][0-9]+)(?:[eE][-+]?[0-9]+)?)",
+      parsed$raw, ignore.case = TRUE, perl = TRUE))[[1]]
+    if (grepl("\\bTESTVAL\\b", parsed$raw, ignore.case = TRUE, perl = TRUE) && length(tv_m) < 2L) {
+      stop("the /TESTVAL value of this T-TEST could not be read.", call. = FALSE)
+    }
+    test_value <- if (length(tv_m) >= 2L) tv_m[[2]] else "0"
+    dv_str <- paste0('"', vars, '"', collapse = ", ")
     r_code <- glue::glue('
 jmv::ttestOneS(
   data = data,
-  vars = c("{dv}"),
-  testValue = 0,
+  vars = c({dv_str}),
+  testValue = {test_value},
   students = TRUE,
   wilcoxon = FALSE,
   meanDiff = TRUE,
@@ -975,19 +1048,21 @@ jmv::ttestOneS(
 }
 
 convert_oneway <- function(parsed, sav_info) {
-  dv <- parsed$variables$dependent[1]
+  dv <- parsed$variables$dependent
   fct <- parsed$variables$factor
-  if (is.null(dv) || is.null(fct)) {
+  if (is.null(dv) || !length(dv) || is.null(fct)) {
     return(list(r_code = "# ONEWAY: Missing DV or factor",
                 packages = character(), analysis_type = "One-Way ANOVA"))
   }
 
+  # Every dependent variable before BY gets its own analysis of variance.
+  dv_str <- paste0('"', dv, '"', collapse = ", ")
   # NB: jmv::anovaOneW has no `effectSize` argument (unlike jmv::ANOVA). Passing
   # it throws "unused argument (effectSize = TRUE)" and kills the whole analysis.
   r_code <- glue::glue('
 jmv::anovaOneW(
   data = data,
-  deps = c("{dv}"),
+  deps = c({dv_str}),
   group = "{fct}",
   welchs = TRUE,
   fishers = TRUE,
@@ -1327,6 +1402,37 @@ extract_stepwise_pin_pout <- function(cmd_raw) {
 
 .spss_has_sub <- function(txt, sub) {
   grepl(paste0("/\\s*", .spss_kw_pattern(sub), "\\b"), txt, perl = TRUE)
+}
+
+# The statistics a DESCRIPTIVES / FREQUENCIES /STATISTICS subcommand asks for,
+# as "TRUE"/"FALSE" strings ready to paste into a jmv::descriptives() call.
+#   DESCRIPTIVES: no /STATISTICS (or DEFAULT) = MEAN STDDEV MIN MAX.
+#   FREQUENCIES:  no /STATISTICS = none; DEFAULT = MEAN STDDEV MINIMUM MAXIMUM.
+# ALL = every statistic the command offers. Keywords may be truncated (>= 3
+# characters), exactly as for the chart subcommands above.
+.spss_stat_flags <- function(raw, kind = c("DESCRIPTIVES", "FREQUENCIES")) {
+  kind <- match.arg(kind)
+  txt <- .spss_sub_text(raw)
+  kw <- c(mean = "MEAN", se = "SEMEAN", median = "MEDIAN", mode = "MODE",
+          sd = "STDDEV", variance = "VARIANCE", range = "RANGE",
+          min = "MINIMUM", max = "MAXIMUM", sum = "SUM",
+          skew = "SKEWNESS", kurt = "KURTOSIS")
+  offered <- if (kind == "DESCRIPTIVES") {
+    setdiff(names(kw), c("median", "mode"))   # not DESCRIPTIVES statistics
+  } else names(kw)
+  default <- c("mean", "sd", "min", "max")
+  on <- if (!.spss_has_sub(txt, "STATISTICS")) {
+    if (kind == "DESCRIPTIVES") default else character()
+  } else {
+    asked <- offered[vapply(offered, function(k) .spss_sub_has(txt, "STATISTICS", kw[[k]]),
+                            logical(1))]
+    if (.spss_sub_has(txt, "STATISTICS", "ALL")) asked <- offered
+    if (.spss_sub_has(txt, "STATISTICS", "DEFAULT")) asked <- union(asked, default)
+    if (!length(asked) && kind == "DESCRIPTIVES" &&
+        !.spss_sub_has(txt, "STATISTICS", "NONE")) asked <- default
+    asked
+  }
+  stats::setNames(lapply(names(kw), function(k) toupper(k %in% on)), names(kw))
 }
 
 # FREQUENCIES charts. SPSS draws none unless asked: measured over the 287-file
@@ -1927,12 +2033,18 @@ convert_means <- function(parsed, sav_info) {
     return(list(r_code = "# MEANS: No variables specified",
                 packages = character(), analysis_type = "Means"))
   }
-  vars_str <- make_vars_str(vars)
+  # MEANS y BY g asks for the mean of y within each group of g. The variables
+  # after BY split the table; they are not described themselves.
+  dvs <- parsed$variables$dependent %||% vars
+  factors <- parsed$variables$factors %||% character()
+  if (!length(dvs)) dvs <- vars
+  vars_str <- make_vars_str(dvs)
+  split_line <- if (length(factors)) paste0("\n  splitBy = ", make_vars_str(factors), ",") else ""
 
   r_code <- glue::glue('
 jmv::descriptives(
   data = data,
-  vars = {vars_str},
+  vars = {vars_str},{split_line}
   mean = TRUE,
   sd = TRUE,
   se = TRUE,
@@ -2138,7 +2250,7 @@ convert_npar_tests <- function(parsed, sav_info) {
 
   if (is.null(npar_type)) {
     return(list(
-      r_code = paste0("# NPAR TESTS: Could not determine subtest type\n# ", parsed$raw),
+      r_code = esc_r_comment(paste0("NPAR TESTS: Could not determine subtest type\n", parsed$raw)),
       packages = character(), analysis_type = "Non-Parametric Tests"
     ))
   }
@@ -2346,7 +2458,7 @@ median_result')
     # Default fallback
     {
       list(
-        r_code = paste0("# NPAR TESTS: Unrecognized subtest type '", npar_type, "'\n# ", parsed$raw),
+        r_code = esc_r_comment(paste0("NPAR TESTS: Unrecognized subtest type '", npar_type, "'\n", parsed$raw)),
         packages = character(), analysis_type = "Non-Parametric Tests"
       )
     }
@@ -2490,7 +2602,7 @@ convert_compute <- function(parsed, sav_info) {
 
   if (is.null(target) || is.null(expr)) {
     return(list(
-      r_code = paste0("# COMPUTE: Could not parse - ", parsed$raw),
+      r_code = esc_r_comment(paste0("COMPUTE: Could not parse - ", parsed$raw)),
       packages = "dplyr", analysis_type = "Data Transformation (COMPUTE)",
       is_transformation = TRUE
     ))
@@ -2500,7 +2612,7 @@ convert_compute <- function(parsed, sav_info) {
   expr <- expand_spss_to_ranges(expr, sav_info)
 
   target <- normalize_spss_names(target)
-  # R-0009: guard against a target that fails to normalize to a valid R
+  # guard against a target that fails to normalize to a valid R
   # identifier (e.g. an unexpanded macro that collapses to "") -- emit a NOTE
   # instead of unparseable `dplyr::mutate( = ...)`.
   if (!is_valid_r_ident(target)) {
@@ -2509,7 +2621,7 @@ convert_compute <- function(parsed, sav_info) {
   }
   r_expr <- convert_spss_expression(expr)
 
-  # R-0096: $CASENUM -> dplyr::row_number() is only correct if this COMPUTE
+  # $CASENUM -> dplyr::row_number() is only correct if this COMPUTE
   # runs on data still in original SPSS case order (no prior SELECT IF /
   # FILTER / SORT CASES / SPLIT FILE in the same .sps). convert_spss_expression
   # has no visibility into surrounding commands to verify that, so surface a
@@ -2536,10 +2648,6 @@ data <- data |>
        variables = target, is_transformation = TRUE)
 }
 
-#' Convert COUNT command -> rowSums of logical checks
-#' @param parsed Parsed SPSS command object
-#' @param sav_info SAV file information from parse_sav()
-#' @keywords internal
 #' Build a match-predicate factory from an SPSS COUNT criterion
 #'
 #' Returns a function that, given an R expression for a column, produces the
@@ -2578,8 +2686,8 @@ data <- data |>
       lo_open <- grepl("^(LO|LOWEST)$", lo, ignore.case = TRUE)
       hi_open <- grepl("^(HI|HIGHEST)$", hi, ignore.case = TRUE)
       return(function(x) {
-        bounds <- c(if (!lo_open) paste0(x, " >= ", lo),
-                    if (!hi_open) paste0(x, " <= ", hi))
+        bounds <- c(if (!lo_open) paste0(x, " >= ", .s2r_spss_value(lo, "A COUNT range start")),
+                    if (!hi_open) paste0(x, " <= ", .s2r_spss_value(hi, "A COUNT range end")))
         if (!length(bounds)) paste0("!is.na(", x, ")")
         else paste0("(", paste(bounds, collapse = " & "), ")")
       })
@@ -2587,17 +2695,19 @@ data <- data |>
     if (grepl("^(MISSING|SYSMIS)$", term, ignore.case = TRUE)) {
       return(function(x) paste0("is.na(", x, ")"))
     }
+    term <- .s2r_spss_value(term, "A COUNT value")
     function(x) paste0(x, " == ", term)
   })
 
-  if (!length(preds)) return(function(x) paste0(x, " == ", crit)) # keep literal
+  if (!length(preds)) stop("COUNT has no value to count.", call. = FALSE)
 
   # A pure list of plain values reads better (and shorter) as %in%.
   plain <- vapply(terms, function(t)
     !grepl("\001", t, fixed = TRUE) &&
     !grepl("^(MISSING|SYSMIS)$", t, ignore.case = TRUE), logical(1))
   if (length(terms) > 1 && all(plain)) {
-    return(function(x) paste0(x, " %in% c(", paste(terms, collapse = ", "), ")"))
+    safe_terms <- vapply(terms, .s2r_spss_value, character(1), what = "A COUNT value")
+    return(function(x) paste0(x, " %in% c(", paste(safe_terms, collapse = ", "), ")"))
   }
   if (length(preds) == 1) return(preds[[1]])
 
@@ -2605,6 +2715,10 @@ data <- data |>
                                 collapse = " | "), ")")
 }
 
+#' Convert COUNT command -> rowSums of logical checks
+#' @param parsed Parsed SPSS command object
+#' @param sav_info SAV file information from parse_sav()
+#' @keywords internal
 convert_count <- function(parsed, sav_info) {
   target <- parsed$variables$target
   varlist_raw <- parsed$variables$varlist_raw
@@ -2612,7 +2726,7 @@ convert_count <- function(parsed, sav_info) {
 
   if (is.null(target) || is.null(varlist_raw)) {
     return(list(
-      r_code = paste0("# COUNT: Could not parse - ", parsed$raw),
+      r_code = esc_r_comment(paste0("COUNT: Could not parse - ", parsed$raw)),
       packages = "dplyr", analysis_type = "Data Transformation (COUNT)",
       is_transformation = TRUE
     ))
@@ -2620,9 +2734,23 @@ convert_count <- function(parsed, sav_info) {
 
   target <- normalize_spss_names(target)
 
+  # COUNT n = a b (1) c (2): only the first variable list and value list are
+  # read, so a command with several is not converted.
+  count_body <- gsub("'[^']*'|\"[^\"]*\"", "", sub("^[^=]*=", "", paste(parsed$raw, collapse = " ")))
+  if (lengths(regmatches(count_body, gregexpr("(", count_body, fixed = TRUE))) > 1L) {
+    stop("COUNT with several value lists is not converted.", call. = FALSE)
+  }
+
   # Parse variable list (may contain TO)
   raw_vars <- trimws(strsplit(varlist_raw, "[,[:space:]]+")[[1]])
   raw_vars <- raw_vars[nchar(raw_vars) > 0]
+  # A token that is not a variable name means the value list was not read as
+  # written (for example a nested parenthesis); stop rather than count a
+  # variable the data does not have.
+  bad_var <- raw_vars[grepl("[][(){}'\"`=;<>|&!~+*/^\\\\-]", raw_vars)]
+  if (length(bad_var) > 0) {
+    stop("COUNT variable list could not be read: ", substr(bad_var[[1]], 1L, 60L), call. = FALSE)
+  }
 
   # Expand TO syntax
   all_names <- normalize_spss_names(sav_info$metadata$name)
@@ -2683,7 +2811,7 @@ convert_recode <- function(parsed, sav_info) {
   source_vars <- normalize_spss_names(source_vars)
   target_vars <- normalize_spss_names(target_vars)
 
-  # R-0009: if any source/target normalizes to an invalid R identifier, emit a
+  # if any source/target normalizes to an invalid R identifier, emit a
   # NOTE rather than broken `mutate( = dplyr::case_when(...))`.
   if (!all(vapply(c(source_vars, target_vars), is_valid_r_ident, logical(1)))) {
     return(spss_invalid_ident_note(
@@ -2697,6 +2825,9 @@ convert_recode <- function(parsed, sav_info) {
   target_vars <- target_vars[1:n]
 
   recode_rules <- extract_recode_rules(parsed$raw)
+  if (length(recode_rules) == 0) {
+    stop("RECODE has no (old=new) value specification the converter could read.", call. = FALSE)
+  }
 
   # Generate recode for each source->target pair
   chunks <- sapply(seq_len(n), function(i) {
@@ -2707,9 +2838,13 @@ convert_recode <- function(parsed, sav_info) {
       old_val <- rule$old
       new_val <- rule$new
 
-      if (toupper(new_val) %in% c("MISSING", "SYSMIS")) new_val <- "NA"
-      # COPY as an output value keeps the source value (ELSE=COPY, range=COPY).
-      if (toupper(new_val) == "COPY") new_val <- src
+      if (toupper(new_val) %in% c("MISSING", "SYSMIS")) {
+        new_val <- "NA"
+      } else if (toupper(new_val) == "COPY") {
+        new_val <- src
+      } else {
+        new_val <- .s2r_spss_value(new_val, "A RECODE output value")
+      }
 
       if (toupper(old_val) == "ELSE") {
         paste0("TRUE ~ ", new_val)
@@ -2770,7 +2905,7 @@ convert_if <- function(parsed, sav_info) {
 
   if (!is.null(condition) && !is.null(target) && !is.null(expr)) {
     target <- normalize_spss_names(target)
-    # R-0009: a degenerate target would emit `mutate( = ...)` and `data[['']]`.
+    # a degenerate target would emit `mutate( = ...)` and `data[['']]`.
     if (!is_valid_r_ident(target)) {
       return(spss_invalid_ident_note("IF", parsed$raw,
                                      "Data Transformation (IF)"))
@@ -2778,7 +2913,7 @@ convert_if <- function(parsed, sav_info) {
     r_condition <- convert_spss_expression(condition)
     r_expr <- convert_spss_expression(expr)
 
-    # R-0096: same $CASENUM -> dplyr::row_number() caveat as convert_compute()
+    # same $CASENUM -> dplyr::row_number() caveat as convert_compute()
     # -- only correct if no SELECT IF/FILTER/SORT CASES/SPLIT FILE precedes
     # this IF in the same .sps. Surface it rather than silently trust it.
     casenum_note <- if (grepl("\\$CASENUM\\b", paste(condition, expr), ignore.case = TRUE, perl = TRUE)) {
@@ -2813,9 +2948,7 @@ if (!'{target}' %in% names(data)) data[['{target}']] <- NA
 data <- data |>
   dplyr::mutate({target} = dplyr::if_else({r_condition}, {r_expr}, {keep}, missing = {keep}))"))
   } else {
-    r_code <- glue::glue("
-# IF command could not be fully parsed:
-# {parsed$raw}")
+    r_code <- esc_r_comment(paste0("IF command could not be fully parsed:\n", parsed$raw))
   }
 
   list(r_code = r_code, packages = "dplyr",
@@ -2831,7 +2964,7 @@ convert_select_if <- function(parsed, sav_info) {
   condition <- parsed$variables$condition
   if (is.null(condition)) {
     return(list(
-      r_code = paste0("# SELECT IF: Could not parse - ", parsed$raw),
+      r_code = esc_r_comment(paste0("SELECT IF: Could not parse - ", parsed$raw)),
       packages = "dplyr", analysis_type = "Select Cases",
       is_transformation = TRUE
     ))
@@ -2882,7 +3015,7 @@ convert_filter <- function(parsed, sav_info) {
   } else {
     var <- parsed$variables$filter_var
     if (is.null(var) || !nzchar(var)) {
-      r_code <- paste0("# FILTER: Could not parse - ", parsed$raw)
+      r_code <- esc_r_comment(paste0("FILTER: Could not parse - ", parsed$raw))
     } else {
       var_normalized <- normalize_spss_names(var)
       r_code <- paste0(
@@ -2914,7 +3047,7 @@ data <- dplyr::ungroup(data)'
 data <- dplyr::group_by(data, {var})')
       pkgs <- "dplyr"
     } else {
-      r_code <- paste0("# SPLIT FILE: Could not parse - ", parsed$raw)
+      r_code <- esc_r_comment(paste0("SPLIT FILE: Could not parse - ", parsed$raw))
       pkgs <- character()
     }
   }
@@ -2958,75 +3091,115 @@ convert_missing_values <- function(parsed, sav_info) {
   body <- sub("^MISSING\\s+VALUES?\\s+", "", parsed$raw, ignore.case = TRUE, perl = TRUE)
   body <- trimws(body)
 
-  # Pattern: each "spec" is `var1 var2 ... (val[, val, ...])` possibly several
-  # specs separated by '/' (rare but allowed in SPSS).
-  spec_strings <- trimws(strsplit(body, "/", fixed = TRUE)[[1]])
-  spec_strings <- spec_strings[nchar(spec_strings) > 0]
+  # A command holds one or more groups `var1 var2 ... (val[, val, ...])`,
+  # written one after the other or separated by "/". Every group is read: a
+  # second group that is dropped leaves its codes in the data as real values.
+  group_m <- gregexpr("[^()/]*\\([^)]*\\)", body, perl = TRUE)
+  groups <- trimws(regmatches(body, group_m)[[1]])
+  file_names <- normalize_spss_names(as.character(sav_info$metadata$name %||% character(0)))
+
+  # `a TO b` and `ALL` in a variable list, from the order of the data file.
+  expand_vars <- function(tokens) {
+    out <- character()
+    i <- 1L
+    while (i <= length(tokens)) {
+      tk <- tokens[[i]]
+      if (toupper(tk) == "ALL") {
+        if (!length(file_names)) stop("MISSING VALUES ALL needs the data file to list the variables.", call. = FALSE)
+        out <- c(out, file_names)
+        i <- i + 1L
+      } else if (i + 2L <= length(tokens) && toupper(tokens[[i + 1L]]) == "TO") {
+        lo <- match(normalize_spss_names(tk), file_names)
+        hi <- match(normalize_spss_names(tokens[[i + 2L]]), file_names)
+        if (is.na(lo) || is.na(hi) || hi < lo) {
+          stop("the variable range ", tk, " TO ", tokens[[i + 2L]],
+               " could not be expanded from the data file.", call. = FALSE)
+        }
+        out <- c(out, file_names[lo:hi])
+        i <- i + 3L
+      } else {
+        out <- c(out, normalize_spss_names(tk))
+        i <- i + 1L
+      }
+    }
+    unique(out)
+  }
 
   mutate_lines <- character()
   affected <- character()
+  cleared <- character()
 
-  for (spec in spec_strings) {
-    paren_match <- regexec("\\(([^)]*)\\)", spec)[[1]]
-    if (paren_match[1] == -1) next
-    starts <- as.integer(paren_match)
-    lengths <- attr(paren_match, "match.length")
-    var_part <- substr(spec, 1, starts[1] - 1)
-    val_part <- substr(spec, starts[2], starts[2] + lengths[2] - 1)
+  for (g in groups) {
+    open_pos <- regexpr("(", g, fixed = TRUE)[[1]]
+    var_part <- substr(g, 1L, open_pos - 1L)
+    val_part <- substr(g, open_pos + 1L, nchar(g) - 1L)
 
     raw_vars <- trimws(strsplit(trimws(var_part), "[,[:space:]]+")[[1]])
     raw_vars <- raw_vars[nchar(raw_vars) > 0]
     if (length(raw_vars) == 0) next
-    var_names <- normalize_spss_names(raw_vars)
+    var_names <- expand_vars(raw_vars)
     affected <- c(affected, var_names)
 
-    # Expand "lo THRU hi" if present in the values
-    val_clean <- trimws(val_part)
-    # Split on commas or whitespace (SPSS allows both)
-    raw_vals <- trimws(strsplit(val_clean, "[,[:space:]]+")[[1]])
+    # Values: numbers, quoted strings, and `lo THRU hi` ranges, in any mix
+    # (SPSS allows one range together with one single value).
+    raw_vals <- split_outside_quotes(trimws(val_part), c(",", " ", "\t", "\n"))
     raw_vals <- raw_vals[nchar(raw_vals) > 0]
-
-    # Build a vector spec for R. We support plain numeric values; THRU range
-    # values are translated to a range condition.
-    has_thru <- any(toupper(raw_vals) == "THRU")
-    if (has_thru) {
-      # Find lo and hi. Only one THRU expected.
-      thru_pos <- which(toupper(raw_vals) == "THRU")[1]
-      if (thru_pos > 1 && thru_pos < length(raw_vals)) {
-        lo <- raw_vals[thru_pos - 1]
-        hi <- raw_vals[thru_pos + 1]
+    if (length(raw_vals) == 0) {
+      # `MISSING VALUES x ()` clears the declaration. The data were loaded with
+      # the file's declared codes already set to NA, so there is nothing here
+      # that can bring them back.
+      cleared <- c(cleared, var_names)
+      next
+    }
+    singles <- character()
+    ranges <- list()
+    i <- 1L
+    while (i <= length(raw_vals)) {
+      if (i + 2L <= length(raw_vals) && toupper(raw_vals[[i + 1L]]) %in% c("THRU", "THROUGH")) {
+        ranges[[length(ranges) + 1L]] <- c(raw_vals[[i]], raw_vals[[i + 2L]])
+        i <- i + 3L
+      } else if (toupper(raw_vals[[i]]) %in% c("THRU", "THROUGH")) {
+        stop("a THRU in MISSING VALUES has no start or no end.", call. = FALSE)
+      } else {
+        singles <- c(singles, .s2r_spss_value(raw_vals[[i]], "A MISSING VALUES value"))
+        i <- i + 1L
+      }
+    }
+    for (vn in var_names) {
+      ref <- sprintf(".data[[\"%s\"]]", vn)
+      conds <- vapply(ranges, function(r) {
+        lo <- r[[1]]; hi <- r[[2]]
         if (toupper(lo) %in% c("LO", "LOWEST")) {
-          cond <- function(v) sprintf(".data[[\"%s\"]] <= %s", v, hi)
+          sprintf("%s <= %s", ref, .s2r_spss_value(hi, "A MISSING VALUES range end"))
         } else if (toupper(hi) %in% c("HI", "HIGHEST")) {
-          cond <- function(v) sprintf(".data[[\"%s\"]] >= %s", v, lo)
+          sprintf("%s >= %s", ref, .s2r_spss_value(lo, "A MISSING VALUES range start"))
         } else {
-          cond <- function(v) sprintf("(.data[[\"%s\"]] >= %s & .data[[\"%s\"]] <= %s)", v, lo, v, hi)
+          sprintf("(%s >= %s & %s <= %s)", ref, .s2r_spss_value(lo, "A MISSING VALUES range start"),
+                  ref, .s2r_spss_value(hi, "A MISSING VALUES range end"))
         }
-        for (vn in var_names) {
-          mutate_lines <- c(
-            mutate_lines,
-            sprintf("    `%s` = ifelse(%s, NA, .data[[\"%s\"]])",
-                    vn, cond(vn), vn))
-        }
-      }
-    } else {
-      # Plain enumerated values; quote strings that aren't numeric
-      val_quoted <- vapply(raw_vals, function(v) {
-        if (grepl("^-?[0-9.]+$", v)) v else paste0('"', v, '"')
       }, character(1))
-      val_vec <- paste(val_quoted, collapse = ", ")
-      for (vn in var_names) {
-        mutate_lines <- c(
-          mutate_lines,
-          sprintf("    `%s` = ifelse(.data[[\"%s\"]] %%in%% c(%s), NA, .data[[\"%s\"]])",
-                  vn, vn, val_vec, vn))
+      if (length(singles)) {
+        conds <- c(conds, sprintf("%s %%in%% c(%s)", ref, paste(singles, collapse = ", ")))
       }
+      cond <- if (length(conds) == 1L) conds else paste0("(", paste(conds, collapse = ") | ("), ")")
+      mutate_lines <- c(mutate_lines,
+                        sprintf("    `%s` = ifelse(%s, NA, %s)", vn, cond, ref))
     }
   }
 
   if (length(mutate_lines) == 0) {
+    if (length(cleared)) {
+      return(list(
+        r_code = esc_r_comment(paste0("MISSING VALUES: clearing a declaration is not applied - ", parsed$raw)),
+        packages = "dplyr", analysis_type = "Missing Values",
+        variables = unique(cleared), is_transformation = TRUE,
+        conv_status = "not_converted",
+        conv_detail = paste(
+          "Clearing a missing-value declaration is not applied: values the data",
+          "file declares missing stay missing in this report.")))
+    }
     return(list(
-      r_code = paste0("# MISSING VALUES: Could not parse - ", parsed$raw),
+      r_code = esc_r_comment(paste0("MISSING VALUES: Could not parse - ", parsed$raw)),
       packages = "dplyr", analysis_type = "Missing Values",
       is_transformation = TRUE
     ))
@@ -3038,18 +3211,26 @@ convert_missing_values <- function(parsed, sav_info) {
     "\n  )"
   )
 
-  list(r_code = r_code, packages = "dplyr",
-       analysis_type = "Missing Values",
-       variables = unique(affected),
-       is_transformation = TRUE)
+  out <- list(r_code = r_code, packages = "dplyr",
+              analysis_type = "Missing Values",
+              variables = unique(affected),
+              is_transformation = TRUE)
+  if (length(cleared)) {
+    out$conv_status <- "approximated"
+    out$conv_detail <- paste(
+      "The part of this command that clears a declaration is not applied: values",
+      "the data file declares missing stay missing in this report.")
+  }
+  out
 }
 
 convert_unsupported <- function(parsed, sav_info) {
-  r_code <- glue::glue('
-# UNSUPPORTED COMMAND: {parsed$command_type}
-# Original SPSS syntax:
-# {gsub("\\n", "\\n# ", parsed$raw)}
-# This command requires manual conversion.')
+  # Every line of the user's command is written as a comment line, whatever
+  # kind of line break it holds, so no part of it can be read as R code.
+  r_code <- esc_r_comment(paste0(
+    "UNSUPPORTED COMMAND: ", parsed$command_type, "\n",
+    "Original SPSS syntax:\n", paste(as.character(parsed$raw %||% ""), collapse = "\n"), "\n",
+    "This command requires manual conversion."))
 
   list(r_code = r_code, packages = character(),
        analysis_type = paste("Unsupported:", parsed$command_type),
@@ -3150,7 +3331,7 @@ convert_spss_expression <- function(expr) {
   # function forms are handled separately below.)
   r_expr <- gsub("\\$SYSMIS\\b", "NA", r_expr, ignore.case = TRUE, perl = TRUE)
 
-  # R-0096: $SYSMIS was not the only bare-$ SPSS system variable that could hit
+  # $SYSMIS was not the only bare-$ SPSS system variable that could hit
   # this expression translator -- $CASENUM (the per-case sequential row number,
   # e.g. `COMPUTE ID = $CASENUM.` or `SELECT IF ($CASENUM <= 100)`) is common in
   # real syntax and leaks the same bare `$` into generated R the same way
@@ -3244,6 +3425,18 @@ convert_spss_expression <- function(expr) {
   # (must come before any single-char '*' interpretation)
   r_expr <- gsub("\\*\\*", "^", r_expr)
 
+  # The functions below are rewritten by a pattern that takes their arguments
+  # up to the first ")". An argument with its own parentheses (MEAN(a, (8-b)),
+  # MEAN(a, ABS(b))) would be cut there and give valid R with another meaning,
+  # so such a call stops the conversion of the command.
+  nested <- regmatches(r_expr, regexpr(
+    "(?i)\\b(NMISS|NVALID|RANGE|ANY|MEAN(\\.[0-9]+)?|SUM(\\.[0-9]+)?|MAX|MIN|MISSING|SYSMIS)\\s*\\([^()]*\\(",
+    r_expr, perl = TRUE))
+  if (length(nested)) {
+    stop("Parentheses inside the arguments of ", toupper(sub("\\s*\\(.*$", "", nested)),
+         "() are not converted: ", substr(nested, 1L, 60L), call. = FALSE)
+  }
+
   # Handle ~MISSING(x) and ~SYSMIS(x) -> !is.na(x) BEFORE the general
   # MISSING/SYSMIS rewrite (otherwise the general rule fires first and
   # converts to ~is.na, leaving the ~ in place).
@@ -3281,7 +3474,11 @@ convert_spss_expression <- function(expr) {
   r_expr <- gsub("\\bMEAN\\s*\\(([^)]+)\\)", "rowMeans(cbind(\\1), na.rm = TRUE)", r_expr, ignore.case = TRUE)
 
   # SUM(...) -> rowSums(cbind(...), na.rm=TRUE)
-  r_expr <- gsub("\\bSUM\\s*\\(([^)]+)\\)", "rowSums(cbind(\\1), na.rm = TRUE)", r_expr, ignore.case = TRUE)
+  # A case with every argument missing is missing in SPSS (SUM needs one valid
+  # value); rowSums(na.rm = TRUE) alone would give 0 and count the case.
+  r_expr <- gsub("\\bSUM\\s*\\(([^)]+)\\)",
+                 "ifelse(rowSums(!is.na(cbind(\\1))) >= 1, rowSums(cbind(\\1), na.rm = TRUE), NA_real_)",
+                 r_expr, ignore.case = TRUE)
 
   # MAX(a, b, c) and MIN(a, b, c) -> pmax / pmin (rowwise)
   r_expr <- gsub("\\bMAX\\s*\\(([^)]+)\\)", "pmax(\\1, na.rm = TRUE)", r_expr, ignore.case = TRUE)
@@ -3293,9 +3490,10 @@ convert_spss_expression <- function(expr) {
   r_expr <- gsub("\\bLN\\s*\\(", "log(", r_expr, ignore.case = TRUE)
   r_expr <- gsub("\\bLG10\\s*\\(", "log10(", r_expr, ignore.case = TRUE)
   r_expr <- gsub("\\bEXP\\s*\\(", "exp(", r_expr, ignore.case = TRUE)
-  r_expr <- gsub("\\bRND\\s*\\(", "round(", r_expr, ignore.case = TRUE)
+  # RND rounds halves away from zero; R's round() sends 2.5 to 2.
+  r_expr <- gsub("\\bRND\\s*\\(", "S2R_RND(", r_expr, ignore.case = TRUE)
   r_expr <- gsub("\\bTRUNC\\s*\\(", "trunc(", r_expr, ignore.case = TRUE)
-  r_expr <- gsub("\\bMOD\\s*\\(", "%%", r_expr, ignore.case = TRUE)
+  r_expr <- gsub("\\bMOD\\s*\\(", "S2R_MOD(", r_expr, ignore.case = TRUE)
 
   # Logical operators
   r_expr <- gsub("\\bAND\\b", "&", r_expr, ignore.case = TRUE)
@@ -3373,7 +3571,7 @@ convert_spss_expression <- function(expr) {
   r_expr <- gsub("\\bROWMEANS\\b", "rowMeans", r_expr)
   r_expr <- gsub("\\bROWSUMS\\b", "rowSums", r_expr)
   r_expr <- gsub("\\bCBIND\\b", "cbind", r_expr)
-  # R-0096: $CASENUM -> dplyr::row_number() must survive the blanket uppercase
+  # $CASENUM -> dplyr::row_number() must survive the blanket uppercase
   # pass above (same treatment as ROWMEANS/ROWSUMS/CBIND).
   r_expr <- gsub("\\bROW_NUMBER\\b", "row_number", r_expr)
   r_expr <- gsub("\\bPMAX\\b", "pmax", r_expr)
@@ -3392,6 +3590,8 @@ convert_spss_expression <- function(expr) {
   r_expr <- gsub("\\bLOG10\\b", "log10", r_expr)
   r_expr <- gsub("\\bEXP\\b", "exp", r_expr)
   r_expr <- gsub("\\bROUND\\b", "round", r_expr)
+  r_expr <- gsub("\\bS2R_RND\\b", "s2r_rnd", r_expr)
+  r_expr <- gsub("\\bS2R_MOD\\b", "s2r_mod", r_expr)
   r_expr <- gsub("\\bTRUNC\\b", "trunc", r_expr)
   r_expr <- gsub("\\bDPLYR\\b", "dplyr", r_expr)
   r_expr <- gsub("\\bDATA\\b", "data", r_expr)
@@ -3427,7 +3627,7 @@ convert_spss_expression <- function(expr) {
   # matching, and the trailing `ZZ` keeps token 1 from matching inside token 10.
   if (length(.s2r_lits)) {
     for (.i in seq_along(.s2r_lits)) {
-      r_expr <- gsub(paste0("S2RSTRLIT", .i, "ZZ"), .s2r_lits[[.i]],
+      r_expr <- gsub(paste0("S2RSTRLIT", .i, "ZZ"), .s2r_r_literal(.s2r_lits[[.i]]),
                      r_expr, fixed = TRUE)
     }
   }
@@ -3471,6 +3671,30 @@ split_outside_quotes <- function(x, delims) {
   out[nchar(out) > 0]
 }
 
+# An SPSS string literal ('...' or "...") as an R string literal holding the
+# same text. A literal of plain printable ASCII with no backslash is valid R
+# as it stands and is returned unchanged. Anything else goes through
+# esc_r_string(): a backslash is an escape character in R and not in SPSS, so
+# 'C:\new' would become a different string and 'a\' would swallow its own
+# closing quote, turning the rest of the line into part of the string.
+.s2r_r_literal <- function(lit) {
+  lit <- as.character(lit)[[1]]
+  body <- substr(lit, 2L, nchar(lit) - 1L)
+  if (grepl("^[\\x20-\\x5B\\x5D-\\x7E]*$", body, perl = TRUE)) return(lit)
+  esc_r_string(body)
+}
+
+# A value written in RECODE, COUNT or MISSING VALUES, as R code. Only a number
+# or a quoted string is a value; anything else stops the conversion of that
+# command, because the token would otherwise be written into the report as R
+# code.
+.s2r_spss_value <- function(tok, what = "A value") {
+  t <- trimws(as.character(tok)[[1]])
+  if (grepl("^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$", t)) return(t)
+  if (grepl("^'[^']*'$|^\"[^\"]*\"$", t)) return(.s2r_r_literal(t))
+  stop(what, " is neither a number nor a quoted string: ", substr(t, 1L, 60L), call. = FALSE)
+}
+
 #' Build an R condition for one RECODE rule's input spec
 #'
 #' SPSS allows the left side of a rule to be a comma- or space-separated LIST
@@ -3509,11 +3733,12 @@ recode_input_condition <- function(spec, src) {
         lo <- w
         hi <- words[i + 2]
         if (toupper(lo) %in% c("LO", "LOWEST")) {
-          other_conds <- c(other_conds, paste0(src, " <= ", hi))
+          other_conds <- c(other_conds, paste0(src, " <= ", .s2r_spss_value(hi, "A RECODE range end")))
         } else if (toupper(hi) %in% c("HI", "HIGHEST")) {
-          other_conds <- c(other_conds, paste0(src, " >= ", lo))
+          other_conds <- c(other_conds, paste0(src, " >= ", .s2r_spss_value(lo, "A RECODE range start")))
         } else {
-          other_conds <- c(other_conds, paste0(src, " >= ", lo, " & ", src, " <= ", hi))
+          other_conds <- c(other_conds, paste0(src, " >= ", .s2r_spss_value(lo, "A RECODE range start"),
+                                               " & ", src, " <= ", .s2r_spss_value(hi, "A RECODE range end")))
         }
         i <- i + 3
       } else if (toupper(w) == "THRU") {
@@ -3526,7 +3751,7 @@ recode_input_condition <- function(spec, src) {
         other_conds <- c(other_conds, paste0("is.na(", src, ")"))
         i <- i + 1
       } else {
-        values <- c(values, w)
+        values <- c(values, .s2r_spss_value(w, "A RECODE input value"))
         i <- i + 1
       }
     }
@@ -3572,9 +3797,15 @@ extract_recode_rules <- function(cmd) {
       buf <- character()
     } else if (in_rule && ch == ")") {
       in_rule <- FALSE
-      parts <- split_outside_quotes(paste0(buf, collapse = ""), "=")
+      spec <- paste0(buf, collapse = "")
+      parts <- split_outside_quotes(spec, "=")
       if (length(parts) == 2) {
         rules[[length(rules) + 1]] <- list(old = parts[1], new = parts[2])
+      } else if (!grepl("^\\s*CONVERT\\s*$", spec, ignore.case = TRUE)) {
+        # A group that is not `old=new` used to be dropped without a word, so
+        # the report recoded with fewer rules than the script has.
+        stop("RECODE value specification could not be read: (",
+             substr(spec, 1L, 60L), ")", call. = FALSE)
       }
     } else if (in_rule) {
       buf <- c(buf, ch)
@@ -3628,7 +3859,7 @@ normalize_spss_names <- function(x) {
 # so they are pure [A-Z0-9_] and pass through the punctuation gsub unchanged,
 # keeping the non-ASCII -> token mapping injective.)
 
-#' Validate a generated R identifier (cross-project rec R-0009)
+#' Validate a generated R identifier
 #'
 #' Ported verbatim from STATA2Rmarkdown's `is_valid_r_ident()`. SPSS variable
 #' names are normalized by [normalize_spss_names()] before being interpolated
@@ -3645,7 +3876,7 @@ is_valid_r_ident <- function(x) {
   !is.null(x) && length(x) == 1 && nzchar(x) && grepl("^[A-Za-z_][A-Za-z0-9_.]*$", x)
 }
 
-#' Build the "not a static R identifier" NOTE fallback (cross-project rec R-0009)
+#' Build the "not a static R identifier" NOTE fallback
 #'
 #' Shared by the data-transformation converters (COMPUTE / IF / RECODE) so an
 #' invalid generated identifier becomes a single visible comment rather than

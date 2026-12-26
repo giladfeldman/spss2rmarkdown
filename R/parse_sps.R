@@ -4,7 +4,7 @@
 #' Find the ")" matching the "(" at `open_pos`, ignoring parentheses inside
 #' single- or double-quoted string literals.
 #'
-#' Quote-aware (cross-project rec R-0008, ported from STATA2Rmarkdown's
+#' Quote-aware (ported from STATA2Rmarkdown's
 #' find_unquoted_word): an SPSS condition like `IF (q1 = "yes (maybe)") ...`
 #' must not be truncated at the ")" inside the string literal, which the old
 #' lazy `\\((.+?)\\)` regex did.
@@ -61,7 +61,14 @@ parse_sps <- function(sps_path) {
 
   commands <- split_commands(cleaned)
 
-  parsed <- lapply(commands, parse_single_command)
+  # Each command keeps the line of the file it starts on, so the report can say
+  # where a directive that was not converted is written.
+  starts <- attr(commands, "lines")
+  parsed <- lapply(seq_along(commands), function(i) {
+    one <- parse_single_command(commands[[i]])
+    if (!is.null(one) && length(starts) >= i) one$line <- starts[[i]]
+    one
+  })
 
   # Filter out empty/NULL commands
   parsed <- parsed[!sapply(parsed, is.null)]
@@ -300,7 +307,7 @@ annotate_filter_state <- function(parsed) {
     #   IF (age > 18) keep = 1.      -> the filter rule is the *condition* (age > 18),
     #                                   NOT the RHS value (1). Capturing the RHS made
     #                                   the recomputed column a constant, so the
-    #                                   per-analysis filter kept every row (R-0042).
+    #                                   per-analysis filter kept every row.
     # Store a structured record so the converter can rebuild the right column.
     if (identical(ct, "COMPUTE")) {
       tgt <- cmd$variables$target %||% ""
@@ -561,9 +568,12 @@ split_commands <- function(syntax) {
   lines <- strsplit(syntax, "\n")[[1]]
 
   commands <- character()
+  starts <- integer()
   current <- ""
+  current_start <- NA_integer_
 
-  for (line in lines) {
+  for (line_no in seq_along(lines)) {
+    line <- lines[[line_no]]
     # Check if line ends with a period (the SPSS command terminator)
     # But not periods inside quoted strings
     stripped <- trimws(line)
@@ -591,11 +601,13 @@ split_commands <- function(syntax) {
       current <- trimws(current)
       if (nchar(current) > 0) {
         commands <- c(commands, current)
+        starts <- c(starts, current_start)
         current <- ""
       }
       next
     }
 
+    if (nchar(current) == 0) current_start <- line_no
     current <- if (nchar(current) == 0) stripped else paste(current, stripped, sep = "\n")
 
     # A command ends when the line ends with a period (possibly with trailing space)
@@ -606,6 +618,7 @@ split_commands <- function(syntax) {
       current <- trimws(current)
       if (nchar(current) > 0) {
         commands <- c(commands, current)
+        starts <- c(starts, current_start)
       }
       current <- ""
     }
@@ -615,8 +628,10 @@ split_commands <- function(syntax) {
   current <- trimws(current)
   if (nchar(current) > 0) {
     commands <- c(commands, current)
+    starts <- c(starts, current_start)
   }
 
+  attr(commands, "lines") <- starts
   commands
 }
 
@@ -1260,7 +1275,7 @@ extract_variables <- function(cmd, command_type) {
 
   } else if (command_type == "IF") {
     # IF (condition) target = expression
-    # Quote/paren-aware (R-0008): find the ")" matching the first "(" while
+    # Quote/paren-aware: find the ")" matching the first "(" while
     # ignoring parens inside quoted string literals, so a condition like
     # `q1 = "yes (maybe)"` is not truncated at the embedded ")".
     open_pos <- regexpr("\\(", cmd)[1]
@@ -1279,11 +1294,17 @@ extract_variables <- function(cmd, command_type) {
 
   } else if (command_type == "SELECT IF") {
     # SELECT IF (condition)
-    sel_match <- regmatches(cmd, regexec(
-      "SELECT\\s+IF\\s*\\(?(.+?)\\)?$",
-      cmd, ignore.case = TRUE))[[1]]
-    if (length(sel_match) >= 2) {
-      result$condition <- trimws(sel_match[2])
+    # The keyword may be abbreviated (SEL IF), as extract_command_type() accepts.
+    # One pair of parentheses is removed only when it encloses the whole
+    # condition: in `(a = 1) OR (b = 2)` the first "(" closes before the end,
+    # and removing it together with the last ")" would leave unbalanced code.
+    cond <- trimws(sub("(?is)^\\s*SEL(?:ECT)?\\s+IF\\b", "", cmd, perl = TRUE))
+    cond <- trimws(sub("\\.\\s*$", "", cond))
+    if (startsWith(cond, "(") && identical(find_matching_paren(cond, 1L), nchar(cond))) {
+      cond <- trimws(substr(cond, 2L, nchar(cond) - 1L))
+    }
+    if (nzchar(cond)) {
+      result$condition <- cond
     }
     result$all <- character()
 
@@ -1546,7 +1567,7 @@ extract_variables <- function(cmd, command_type) {
 #' Split a CORRELATIONS / PARTIAL CORR `/VARIABLES=` clause into its sides
 #'
 #' SPSS reads `/VARIABLES = A B C WITH X Y Z BY ctrl` as a request for the
-#' RECTANGULAR block {A,B,C} x {X,Y,Z} -- |x| * |y| coefficients -- optionally
+#' RECTANGULAR block (A, B, C) x (X, Y, Z) -- |x| * |y| coefficients -- optionally
 #' partialling out the BY variables. Without `WITH` it is the usual square
 #' (lower-triangle) matrix over the whole list.
 #'

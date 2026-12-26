@@ -2,7 +2,7 @@
 % Please edit documentation in R/syntax_converter.R
 \name{is_valid_r_ident}
 \alias{is_valid_r_ident}
-\title{Validate a generated R identifier (cross-project rec R-0009)}
+\title{Validate a generated R identifier}
 \usage{
 is_valid_r_ident(x)
 }

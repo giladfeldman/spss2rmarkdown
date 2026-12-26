@@ -10,36 +10,118 @@
 
 .s2r_table_to_html <- function(s) {
   if (is.null(s) || !nzchar(s)) return(NULL)
-  lines <- strsplit(s, "\n", fixed = TRUE)[[1]]
+  lines <- sub("\r$", "", strsplit(s, "\n", fixed = TRUE)[[1]])
   is_sep <- function(l) nchar(gsub("[[:space:]\u2500-\u257f]", "", l, perl = TRUE)) == 0L
-  content <- lines[!vapply(lines, is_sep, logical(1))]
-  content <- content[nchar(trimws(content)) > 0]
-  if (length(content) < 2L) return(NULL)
-  title <- trimws(content[[1]])
-  header_line <- content[[2]]
-  row_lines <- if (length(content) >= 3L) content[3:length(content)] else character(0)
-  split_cols <- function(l) {
-    parts <- strsplit(sub("^\\s+", "", l), "\\s{2,}", perl = TRUE)[[1]]
-    parts[nchar(parts) > 0]
+  filled <- nchar(trimws(lines)) > 0
+  is_rule <- filled & vapply(lines, is_sep, logical(1))
+  rules <- which(is_rule)
+  # jmv lays a table out as: title, rule, header line(s), rule, rows, rule,
+  # notes. The rules, not the line count, say where each part is: a column-group
+  # title above the header is header, and a footnote below the last rule is a
+  # note and not a row (it would otherwise fuse every column into one).
+  if (length(rules) >= 2L) {
+    pick <- function(from, to) {
+      if (to < from) return(character(0))
+      i <- from:to
+      lines[i[filled[i] & !is_rule[i]]]
+    }
+    n <- length(lines)
+    title <- trimws(paste(pick(1L, rules[[1]] - 1L), collapse = " "))
+    header_lines <- pick(rules[[1]] + 1L, rules[[2]] - 1L)
+    last <- if (length(rules) >= 3L) rules[[length(rules)]] else n + 1L
+    row_lines <- pick(rules[[2]] + 1L, last - 1L)
+    notes <- trimws(pick(last + 1L, n))
+  } else {
+    content <- lines[filled & !is_rule]
+    if (length(content) < 2L) return(NULL)
+    title <- trimws(content[[1]])
+    header_lines <- content[[2]]
+    row_lines <- if (length(content) >= 3L) content[3:length(content)] else character(0)
+    notes <- character(0)
   }
-  header <- split_cols(header_line)
-  rows <- lapply(row_lines, split_cols)
-  ncol_max <- max(c(length(header), vapply(rows, length, integer(1))), 0L)
+  # A "Note." line is free text under the table, not a row of it.
+  is_note <- grepl("^\\s*Note\\b", row_lines, perl = TRUE)
+  notes <- c(trimws(row_lines[is_note]), notes)
+  row_lines <- row_lines[!is_note]
+  if (!length(header_lines)) header_lines <- ""
+  # jmv prints a large number as "1.108654e +9" (a stray blank after the "e").
+  fix_num <- function(x) gsub("([0-9])e ([+-][0-9])", "\\1e\\2", x, perl = TRUE)
+
+  # Columns come from CHARACTER POSITIONS, not from splitting each row on runs
+  # of blanks. A row can have a blank first cell (jmv prints the dependent
+  # variable once, on the first row of its block: the Welch row of a t-test, the
+  # df / p-value / CI rows of a correlation matrix), and splitting on blanks
+  # silently drops it, so every value in the row lands one column to the left.
+  # A column is a run of positions that some data row writes in; two such runs
+  # closer than two blanks are one column (the single blank inside a label).
+  # Only the data rows decide the columns: a header wider than its data may
+  # bridge two columns and must not merge them.
+  width <- max(nchar(c(header_lines, row_lines)), 0L)
+  if (width < 1L) return(NULL)
+  used <- logical(width)
+  for (l in row_lines) {
+    ch <- strsplit(l, "", fixed = TRUE)[[1]]
+    used[seq_along(ch)] <- used[seq_along(ch)] | (ch != " ")
+  }
+  if (!any(used)) {
+    for (l in header_lines) {
+      ch <- strsplit(l, "", fixed = TRUE)[[1]]
+      used[seq_along(ch)] <- used[seq_along(ch)] | (ch != " ")
+    }
+  }
+  runs <- rle(used)
+  ends <- cumsum(runs$lengths)
+  begins <- ends - runs$lengths + 1L
+  seg_s <- begins[runs$values]
+  seg_e <- ends[runs$values]
+  if (length(seg_s) > 1L) {
+    keep <- c(TRUE, (seg_s[-1] - seg_e[-length(seg_e)] - 1L) >= 2L)
+    grp <- cumsum(keep)
+    seg_s <- tapply(seg_s, grp, min)
+    seg_e <- tapply(seg_e, grp, max)
+  }
+  seg_s <- as.integer(seg_s); seg_e <- as.integer(seg_e)
+
+  # Header words, each handed to the column it overlaps most. A word that
+  # overlaps none (its column is empty in every row) gets a column of its own at
+  # its own position, rather than being glued to a neighbour's header.
+  words <- list()
+  for (hl in header_lines) {
+    hm <- gregexpr("\\S+(?: \\S+)*", hl, perl = TRUE)[[1]]
+    if (hm[[1]] > 0L) for (k in seq_along(hm)) {
+      ts <- as.integer(hm[[k]]); te <- ts + attr(hm, "match.length")[[k]] - 1L
+      words[[length(words) + 1L]] <- list(s = ts, e = te, t = substr(hl, ts, te))
+    }
+  }
+  header <- rep("", length(seg_s))
+  for (w in words) {
+    ov <- pmin(seg_e, w$e) - pmax(seg_s, w$s) + 1L
+    if (length(ov) && max(ov) > 0L) {
+      j <- which.max(ov)
+      header[[j]] <- trimws(paste(header[[j]], w$t))
+    } else {
+      seg_s <- c(seg_s, w$s); seg_e <- c(seg_e, w$e); header <- c(header, w$t)
+    }
+  }
+  o <- order(seg_s)
+  seg_s <- seg_s[o]; seg_e <- seg_e[o]; header <- header[o]
+  ncol_max <- length(seg_s)
   if (ncol_max < 1L) return(NULL)
-  if (length(header) < ncol_max) header <- c(rep("", ncol_max - length(header)), header)
-  esc <- function(x) {
-    x <- gsub("&", "&amp;", x, fixed = TRUE)
-    x <- gsub("<", "&lt;", x, fixed = TRUE)
-    gsub(">", "&gt;", x, fixed = TRUE)
-  }
+  rows <- lapply(row_lines, function(l) {
+    fix_num(trimws(substring(l, seg_s, seg_e)))
+  })
+  esc <- .s2r_cell
   th <- paste0("<th>", esc(header), "</th>", collapse = "")
   body <- vapply(rows, function(r) {
-    r <- c(r, rep("", ncol_max - length(r)))
     paste0("<tr>", paste0("<td>", esc(r), "</td>", collapse = ""), "</tr>")
+  }, character(1))
+  note_rows <- vapply(notes, function(n) {
+    paste0("<tr class=\"s2r-note\"><td colspan=\"", ncol_max, "\">", esc(n), "</td></tr>")
   }, character(1))
   cap <- if (nzchar(title)) paste0("<caption>", esc(title), "</caption>") else ""
   paste0("<table class=\"s2r-table\">", cap, "<thead><tr>", th,
-         "</tr></thead><tbody>", paste(body, collapse = ""), "</tbody></table>")
+         "</tr></thead><tbody>", paste(body, collapse = ""),
+         paste(note_rows, collapse = ""), "</tbody></table>")
 }
 
 # Recurse ONLY into Group/Array containers (NOT the broad ResultsElement class --
@@ -62,13 +144,25 @@ s2r_render_tables <- function(x, heading_level = 4, .depth = 0L) {
     s <- tryCatch(x$asString(), error = function(e) NULL)
     h <- .s2r_table_to_html(s)
     if (is.null(h)) {
-      if (!is.null(s) && nzchar(s)) cat("\n\n```\n", s, "\n```\n\n", sep = "")
+      if (!is.null(s) && nzchar(s)) {
+        cat("\n\n<pre class=\"s2r-verbatim\">", esc_html(s), "</pre>\n\n", sep = "")
+      } else {
+        .s2r_knit_note("A result table could not be shown.")
+      }
       return(invisible())
     }
     cat("\n\n", h, "\n\n", sep = "")
     return(invisible())
   }
   if (inherits(x, "Group") || inherits(x, "Array")) {
+    # A container that jmv flags `visible = FALSE` (e.g. the per-variable
+    # "Extreme values" Array when no extreme values were asked for) still holds
+    # child tables that report themselves visible, filled with "." cells.
+    # Honour the container's own flag, on the same conservative terms as above.
+    vis <- tryCatch(x$visible, error = function(e) NULL)
+    if (is.logical(vis) && length(vis) == 1L && !is.na(vis) && !isTRUE(vis)) {
+      return(invisible())
+    }
     nms <- tryCatch(names(x), error = function(e) NULL)
     if (!is.null(nms)) for (nm in nms) {
       child <- tryCatch(x[[nm]], error = function(e) NULL)
@@ -76,11 +170,110 @@ s2r_render_tables <- function(x, heading_level = 4, .depth = 0L) {
     }
     return(invisible())
   }
+  if (is.list(x) && !is.data.frame(x) && !is.environment(x)) {
+    # A converter that needs two jmv calls returns them as a plain list.
+    for (child in x) s2r_render_tables(child, heading_level, .depth + 1L)
+    return(invisible())
+  }
   if (is.data.frame(x)) {
-    cat("\n\n", knitr::kable(x, format = "html", escape = FALSE,
+    cat("\n\n", knitr::kable(.s2r_escape_frame(x), format = "html", escape = FALSE,
         table.attr = "class=\"s2r-table\""), "\n\n", sep = "")
+    return(invisible())
+  }
+  # Anything else that is a result (a matrix, a test object, a bare number) has
+  # no table writer here. jmv's own non-table elements (plots, text) are left to
+  # knitr as before; a result that is silently not shown is noted, so the report
+  # cannot read as complete without it.
+  if (!is.null(x) && !is.function(x) && !inherits(x, "ResultsElement") &&
+      !inherits(x, "R6") && !is.environment(x)) {
+    .s2r_knit_note(paste0("A result of class ", class(x)[[1]],
+                          " was computed but cannot be shown as a table."))
   }
   invisible()
+}
+
+# One table cell (or header, caption, note) as HTML. Text is written with
+# esc_html(), which leaves nothing for the browser or for pandoc to interpret
+# (pandoc reads Markdown inside HTML blocks). Two things pass through as they
+# are: a plain number, which holds no markup and is read from the raw HTML by
+# the programs that compare reports with SPSS output, and the <sub>/<sup> tags
+# jmv writes around a subscript.
+.s2r_cell <- function(x) {
+  x <- as.character(x)
+  x[is.na(x)] <- ""
+  plain <- grepl("^[-+]?([0-9]+([.][0-9]+)?|[.][0-9]+)([eE][-+]?[0-9]+)?$", x)
+  out <- x
+  if (any(!plain)) {
+    e <- esc_html(x[!plain])
+    out[!plain] <- gsub("&lt;(&#47;)?(sub|sup)&gt;", "<\\1\\2>", e, perl = TRUE)
+    out[!plain] <- gsub("<&#47;(sub|sup)>", "</\\1>", out[!plain], perl = TRUE)
+  }
+  out
+}
+
+# Text columns, column names and row names of a data frame through .s2r_cell(),
+# before knitr::kable() writes it as HTML. Numeric columns are left to kable.
+.s2r_escape_frame <- function(x) {
+  for (j in seq_along(x)) {
+    if (is.character(x[[j]]) || is.factor(x[[j]])) {
+      v <- as.character(x[[j]])
+      v[!is.na(v)] <- .s2r_cell(v[!is.na(v)])
+      x[[j]] <- v
+    }
+  }
+  if (!is.null(names(x))) names(x) <- .s2r_cell(names(x))
+  if (.row_names_info(x) > 0L) rownames(x) <- make.unique(.s2r_cell(rownames(x)))
+  x
+}
+
+# Add a note to the knit-time record of the report being produced (see
+# generate_status_chunks()). Outside a report there is no record and nothing
+# happens.
+.s2r_knit_note <- function(msg) {
+  rec <- getOption("stat2rmarkdown.knit_record")
+  if (is.environment(rec) && is.function(rec$note)) rec$note(msg)
+  invisible(NULL)
+}
+
+# An error message as text for a results='asis' chunk. The characters that
+# could start HTML, a link or code are written as entities. Quotes and
+# underscores stay as they are, because the programs that triage report errors
+# read the quoted variable names from the raw HTML.
+.s2r_error_text <- function(e) {
+  msg <- .s2r_format_error(e)
+  for (p in list(c("&", "&amp;"), c("<", "&lt;"), c(">", "&gt;"), c("`", "&#96;"),
+                 c("[", "&#91;"), c("]", "&#93;"), c("\\", "&#92;"))) {
+    msg <- gsub(p[[1]], p[[2]], msg, fixed = TRUE)
+  }
+  msg
+}
+
+# Text for a heading or list line of the generated document. Names made by the
+# converter itself are plain; anything else (an unknown command word taken from
+# the syntax file) is escaped.
+.s2r_heading_text <- function(x) {
+  x <- paste(as.character(x), collapse = " ")
+  if (grepl("^[A-Za-z0-9 ():,./'+-]*$", x)) x else esc_markdown(x)
+}
+
+# A variable as a factor whose levels carry its SPSS value labels, for the
+# frequency tables of FREQUENCIES (jmv tabulates nominal variables only). The
+# labels travel on the column as `s2r_labels` (set by clean_data() in the
+# generated document, which otherwise strips them for jmv's sake) or, for a
+# column that still is a haven-labelled vector, as `labels`. Only values that
+# occur become levels, in ascending order, as SPSS lists them; a value without
+# a label keeps its own code as its row name.
+.s2r_value_factor <- function(x) {
+  lab <- attr(x, "s2r_labels")
+  if (is.null(lab)) lab <- attr(x, "labels")
+  v <- as.vector(unclass(x))
+  lv <- sort(unique(v[!is.na(v)]))
+  nm <- as.character(lv)
+  if (length(lab) && !is.null(names(lab))) {
+    hit <- match(lv, as.vector(lab))
+    nm[!is.na(hit)] <- names(lab)[hit[!is.na(hit)]]
+  }
+  factor(v, levels = lv, labels = nm)
 }
 
 # Render a fitted model as an HTML coefficient table (modelsummary -> broom ->
@@ -94,7 +287,7 @@ s2r_render_model <- function(model) {
   if (requireNamespace("broom", quietly = TRUE)) {
     td <- tryCatch(broom::tidy(model), error = function(e) NULL)
     if (!is.null(td) && nrow(td) > 0L) {
-      cat("\n\n", knitr::kable(td, format = "html", escape = FALSE,
+      cat("\n\n", knitr::kable(.s2r_escape_frame(as.data.frame(td)), format = "html", escape = FALSE,
           table.attr = "class=\"s2r-table\""), "\n\n", sep = "")
       return(invisible())
     }
@@ -428,12 +621,52 @@ s2r_spss_reg_tables <- function(res, durbin_p = FALSE, model_comp = TRUE) {
   msg
 }
 
+# Names of the variables for which the data file itself declares user-missing
+# values (parse_sav() reads the file with user_na = TRUE, which keeps the
+# declaration on each column).
+.s2r_declared_missing <- function(sav_data) {
+  d <- if (is.list(sav_data)) sav_data$data else NULL
+  if (!is.data.frame(d)) return(character(0))
+  has <- vapply(d, function(col) {
+    length(attr(col, "na_values")) > 0L || length(attr(col, "na_range")) > 0L
+  }, logical(1))
+  out <- names(d)[has]
+  # The numeric codes and ranges themselves, so that a command naming one of
+  # them (RECODE y (99=0)) can be reported: the report has already made the
+  # value missing and the command does not see it.
+  attr(out, "codes") <- lapply(d[has], function(col) {
+    v <- attr(col, "na_values"); r <- attr(col, "na_range")
+    list(values = if (is.numeric(v)) as.numeric(v) else numeric(0),
+         range = if (is.numeric(r) && length(r) == 2L) as.numeric(r) else numeric(0))
+  })
+  out
+}
+
+# SPSS RND(x[, mult]): a half is rounded away from zero (RND(2.5) is 3, RND(-2.5)
+# is -3), where R's round() goes to the even neighbour (2 and -2). `mult` is the
+# multiple to round to (RND(x, 0.1) rounds to one decimal). SPSS also rounds up
+# a value that falls short of the half by a few of the least significant bits
+# (its default is 6 "fuzz bits"), so that 1.15 / 0.1, stored as
+# 11.499999999999998, rounds to 12 and not 11; the small term below does that.
+s2r_rnd <- function(x, mult = 1) {
+  y <- x / mult
+  sign(y) * floor(abs(y) + 0.5 + abs(y) * 2^-46) * mult
+}
+
+# SPSS MOD(x, n): the remainder of x / n, with the sign of x (R's %% takes the
+# sign of n).
+s2r_mod <- function(x, n) {
+  x - n * trunc(x / n)
+}
+
 # Build the hidden setup chunk that defines the helpers inside the generated
 # .Rmd, via deparse() of the live functions (no escaping, no file dependency).
 .s2r_helpers_chunk <- function() {
   defs <- vapply(
     c(".s2r_table_to_html", "s2r_render_tables", "s2r_render_model",
-      "s2r_spss_reg_tables",
+      "s2r_spss_reg_tables", ".s2r_value_factor",
+      ".s2r_chars", ".s2r_utf8", "esc_html", ".s2r_cell", ".s2r_escape_frame",
+      ".s2r_knit_note", ".s2r_error_text", "s2r_rnd", "s2r_mod",
       ".s2r_format_error", ".s2r_missing_vars", ".s2r_case_hint",
       ".s2r_key_looks_like_path",
       ".s2r_expr_vars"),
@@ -442,6 +675,22 @@ s2r_spss_reg_tables <- function(res, durbin_p = FALSE, model_comp = TRUE) {
   )
   paste0("```{r s2r-helpers, include=FALSE}\n",
          paste(defs, collapse = "\n"), "\n```\n")
+}
+
+# The name a report is titled with. A web job's files are named after the job
+# (report_<job id>, so two jobs never share an intermediate), which is no title
+# for the person reading it; the title is the user's own file name instead.
+# Returns `fallback` when no usable name was given. Safe inside the YAML header's
+# double quotes.
+s2r_report_title <- function(name = NULL, fallback = NULL) {
+  ok <- is.character(name) && length(name) == 1L && !is.na(name)
+  if (ok) {
+    x <- basename(gsub("\\\\", "/", name))
+    x <- sub("\\.(sps|sav|syntax)$", "", x, ignore.case = TRUE)
+    x <- trimws(gsub("[[:cntrl:]]", " ", gsub("\"", "'", x)))
+    if (nzchar(x) && !identical(tolower(x), "input")) return(x)
+  }
+  fallback
 }
 
 #' Generate R Markdown document
@@ -456,13 +705,18 @@ s2r_spss_reg_tables <- function(res, durbin_p = FALSE, model_comp = TRUE) {
 #' @param output_dir Output directory
 #' @param options Rendering options
 #' @param base_name Optional base name for output files
+#' @param report_title Optional title shown at the top of the report (for a
+#'   web job, the user's own file name); defaults to `base_name`
 #' @param conversion_notes Optional list of conversion notes/warnings to surface
 #'   in the generated document
 #' @param secondary_sav_files Optional character vector of additional .sav paths
 #'   uploaded alongside the primary one. Row-aligned files are merged into
 #'   `data`; a row-count mismatch is skipped with a note rather than
 #'   positionally cbind-ed (which would misalign rows).
-#' @return List with rmd_path and data_path
+#' @return List with `rmd_path`, `data_path` and `ledger`, the record of what
+#'   became of every directive of the syntax file (see
+#'   [spss_conversion_ledger()]); pass it to [conversion_result()] together
+#'   with the counts [read_status_marker()] reads from the rendered report.
 #' @examples
 #' \dontrun{
 #' parsed    <- parse_sps("analysis.sps")
@@ -480,7 +734,8 @@ s2r_spss_reg_tables <- function(res, durbin_p = FALSE, model_comp = TRUE) {
 #' @export
 generate_rmd <- function(sav_data, sav_path, parsed_syntax, converted_code,
                          output_dir, options = list(), base_name = NULL,
-                         conversion_notes = list(), secondary_sav_files = character()) {
+                         conversion_notes = list(), secondary_sav_files = character(),
+                         report_title = NULL) {
   include_original <- options$include_original %||% TRUE
   include_effect_sizes <- options$include_effect_sizes %||% TRUE
   table_style <- options$table_style %||% "apa7"
@@ -499,17 +754,25 @@ generate_rmd <- function(sav_data, sav_path, parsed_syntax, converted_code,
   ds_distinct <- unique(ds_keys_all[!is.na(ds_keys_all)])
   multi_dataset <- length(ds_distinct) > 1L
   # A literal R string for one key, or NA_character_ for "the primary dataset".
-  .ds_lit <- function(k) if (is.na(k)) "NA_character_" else
-    paste0('"', gsub('"', '\\\\"', k), '"')
+  .ds_lit <- function(k) if (is.na(k)) "NA_character_" else esc_r_string(k)
 
 
   if (is.null(base_name)) {
     base_name <- tools::file_path_sans_ext(basename(sav_path))
   }
+  title_text <- s2r_report_title(report_title, fallback = base_name)
+  # The title holds the user's file name. It is written as Markdown-escaped text
+  # inside a YAML string, so nothing in a file name is read as YAML, as Markdown
+  # or (knitr evaluates inline code in the header too) as R code.
+  # A name of letters and digits joined by single spaces, dots, hyphens or
+  # underscores has nothing Markdown reads, and is written as it is.
+  title_text <- as.character(title_text)
+  title_md <- if (grepl("^[A-Za-z0-9]+([ ._-][A-Za-z0-9]+)*$", title_text)) title_text else esc_markdown(title_text)
+  title_yaml <- esc_yaml(paste0("SPSS to R Conversion: ", title_md))
 
   # ---- YAML header ----
   yaml_header <- glue::glue('---
-title: "SPSS to R Conversion: {base_name}"
+title: {title_yaml}
 author: "Generated by SPSS2R"
 date: "`r format(Sys.Date(), \'%B %d, %Y\')`"
 output:
@@ -574,7 +837,7 @@ library(jmv)
 
 options(jmv.progress = FALSE)
 
-# R-0010: downgrade known jmv/R compatibility errors to info notes so a single
+# downgrade known jmv/R compatibility errors to info notes so a single
 # incompatible analysis doesn\'t make the whole report look broken. Unknown
 # errors still surface. Ported from JAMOVItoRmarkdown.
 knitr::knit_hooks$set(error = function(x, options) {
@@ -594,6 +857,28 @@ knitr::knit_hooks$set(error = function(x, options) {
 ```
 '
 
+  # ---- Conversion status ----
+  # One entry per directive of the syntax file, built before anything is
+  # filtered out below, so a command that is skipped, unsupported or lost to a
+  # converter error is still named in the report. The setup code counts failed
+  # chunks and noted shortfalls while the report is knitted; the closing chunk
+  # writes the count where read_status_marker() finds it.
+  status_ledger <- spss_conversion_ledger(
+    parsed_syntax, converted_code,
+    var_names = if (is.null(sav_data)) NULL else sav_data$metadata$name,
+    declared_missing = .s2r_declared_missing(sav_data),
+    # the data files this report reads: a GET FILE that names another file is
+    # reported, because the numbers then come from other data
+    # than the one asked for. Files given beside the primary one are read under
+    # their own name only when the syntax switches between several data files.
+    data_files = c(if (is.null(sav_data) || is.null(sav_path)) character(0) else basename(sav_path),
+                   if (multi_dataset) basename(as.character(secondary_sav_files))))
+  status_section <- paste0("\n", generate_status_section(status_ledger, heading = "# Conversion status"), "\n")
+  status_chunks <- generate_status_chunks()
+  stopifnot(endsWith(setup_chunk, "```\n"))
+  setup_chunk <- paste0(substr(setup_chunk, 1L, nchar(setup_chunk) - 4L), "\n",
+                        status_chunks$setup, "\n```\n")
+
   # ---- Data loading ----
   # Load directly from the original .sav (self-contained Rmd, no separate .rds needed).
   # Use a relative path if the .sav lives in the same directory as the Rmd.
@@ -602,6 +887,9 @@ knitr::knit_hooks$set(error = function(x, options) {
   # data-guard chunk would fire on a misleading error. Emit a no-data stub
   # instead, surfacing the cause clearly via the data-guard + Conversion Notes.
   sav_basename <- if (is.null(sav_data)) NA_character_ else basename(sav_path)
+  # The file name as an R string literal. A name is the uploader's text: a quote
+  # or a backslash in it must not end the string in the generated code.
+  sav_lit <- if (is.na(sav_basename)) "NA_character_" else esc_r_string(sav_basename)
   has_sav <- !is.null(sav_data) && !is.na(sav_basename) &&
              tolower(tools::file_ext(sav_basename)) == "sav"
   data_rds_name <- paste0(base_name, ".rds")
@@ -632,7 +920,7 @@ data <- NULL
   # columns (e.g. GROUP) are NOT overwritten; the primary wins. A row-count
   # mismatch is skipped with a note (a positional cbind would misalign rows).
   #
-  # R-0047: equal row counts are NOT proof of alignment -- two files with the
+  # equal row counts are NOT proof of alignment -- two files with the
   # SAME N but a different sort order pass the row-count gate and get
   # positionally cbind-ed anyway, silently misjoining every row. Before
   # binding, look for a shared ID-like variable (case-insensitive match on a
@@ -661,9 +949,7 @@ data <- NULL
     tolower(tools::file_ext(secondary_basenames)) == "sav" &
     basename(secondary_basenames) != sav_basename]
   if (length(secondary_basenames) > 0) {
-    vec_lit <- paste0("c(",
-                      paste0('"', gsub('"', '\\\\"', basename(secondary_basenames)), '"',
-                             collapse = ", "), ")")
+    vec_lit <- paste0("c(", paste(esc_r_string(basename(secondary_basenames)), collapse = ", "), ")")
     secondary_merge_block <- glue::glue('
 # ---- Merge additional paired .sav files (row-aligned; primary wins on shared cols) ----
 # NOTE: files are merged POSITIONALLY (row i of the secondary joins row i of the
@@ -713,8 +999,10 @@ for (.sec in {vec_lit}) {{
   # The dataset store, emitted ONLY for a multi-dataset script. Empty otherwise,
   # so a normal single-dataset report is byte-identical to before.
   if (multi_dataset) {
-    ds_list_comment <- paste0("#   - ", ds_distinct, collapse = "
-")
+    # A dataset key is text from the syntax file (the name in GET FILE). Each one
+    # is written with esc_r_comment(), so a key holding a line break stays a comment.
+    ds_list_comment <- paste(vapply(ds_distinct, function(k) esc_r_comment(paste0("  - ", k)),
+                                    character(1)), collapse = "\n")
     dataset_store_block <- glue::glue(paste(c(
       r"()",
       r"(# ---- Several datasets are in play; switch between them the way SPSS does ----)",
@@ -728,7 +1016,7 @@ for (.sec in {vec_lit}) {{
       r"({ds_list_comment})",
       r"(.s2r_ds <- new.env(parent = emptyenv()))",
       r"(.s2r_ds[[".primary"]] <- data)",
-      r"(.s2r_ds[[toupper("{sav_basename}")]] <- data)",
+      r"(.s2r_ds[[toupper({sav_lit})]] <- data)",
       r"()",
       r"(# Return a named dataset, loading it on first use and caching it. A dataset the)",
       r"(# job did not receive is a hard, NAMED error rather than a silent fall back to)",
@@ -796,7 +1084,7 @@ for (.sec in {vec_lit}) {{
 
 ```{{r load-data}}
 # Load dataset directly from the SPSS .sav (haven preserves labels and types)
-data <- haven::read_sav("{sav_basename}")
+data <- haven::read_sav({sav_lit})
 
 # Normalize variable names to UPPERCASE (SPSS is case-insensitive).
 # Non-ASCII letters -> a unique _UXXXX_ codepoint token so internationally
@@ -831,7 +1119,12 @@ names(data) <- normalize_spss_names(names(data))
 clean_data <- function(d) {{
   if (is.null(d) || !is.data.frame(d) || ncol(d) == 0) return(d)
   d[] <- lapply(d, function(x) {{
-    if (inherits(x, "haven_labelled")) x <- tryCatch(as.numeric(x), error = function(e) x)
+    if (inherits(x, "haven_labelled")) {{
+      .lab <- attr(x, "labels")
+      x <- tryCatch(as.numeric(x), error = function(e) x)
+      # the value labels survive the conversion, so FREQUENCIES can name its rows
+      if (is.numeric(x) && length(.lab)) attr(x, "s2r_labels") <- .lab
+    }}
     if (is.logical(x)) x <- as.numeric(x)
     x
   }})
@@ -1003,11 +1296,11 @@ if (!exists("data") || !is.data.frame(data) || nrow(data) == 0) {
         ""
       }
       orig_block <- if (include_original && nchar(orig) > 0) {
-        paste0("### Original SPSS Syntax\n\n```spss\n", orig, "\n```\n\n")
+        paste0("### Original SPSS Syntax\n\n", esc_verbatim(orig, "spss"), "\n\n")
       } else {
         ""
       }
-      paste0("\n## Transformation ", i, ": ", conv$analysis_type, "\n\n",
+      paste0("\n## Transformation ", i, ": ", .s2r_heading_text(conv$analysis_type), "\n\n",
              orig_block)
     }, character(1))
 
@@ -1042,6 +1335,7 @@ if (!exists("data") || !is.data.frame(data) || nrow(data) == 0) {
 ", ds_post,
         "}, error = function(e) {
 ",
+        "  .s2r_knit_note(paste0(\"Transformation ", i, " failed: \", .s2r_format_error(e)))\n",
         "  cat(\"**Transformation ", i, " failed:**\", .s2r_format_error(e), \"\\n\")\n",
         "})
 "
@@ -1114,12 +1408,7 @@ if (!exists("data") || !is.data.frame(data) || nrow(data) == 0) {
     }
 
     orig_comment <- if (include_original && nchar(orig) > 0) {
-      glue::glue("
-### Original SPSS Syntax
-```spss
-{orig}
-```
-")
+      paste0("\n### Original SPSS Syntax\n\n", esc_verbatim(orig, "spss"), "\n")
     } else {
       ""
     }
@@ -1164,7 +1453,7 @@ if (!exists("data") || !is.data.frame(data) || nrow(data) == 0) {
 ") else ""
 
     glue::glue('
-## Analysis {i}: {conv$analysis_type}
+## Analysis {i}: {.s2r_heading_text(conv$analysis_type)}
 
 {orig_comment}
 
@@ -1180,7 +1469,8 @@ tryCatch({{
   .res <- {res_rhs}
   s2r_render_tables(.res)
 }}, error = function(e) {{
-  cat("\\n\\n**Analysis error:**", .s2r_format_error(e), "\\n\\n")
+  .s2r_knit_note(paste0("Analysis {i} failed: ", .s2r_format_error(e)))
+  cat("\\n\\n**Analysis error:**", .s2r_error_text(e), "\\n\\n")
 }})
 ```
 ')
@@ -1193,7 +1483,7 @@ tryCatch({{
 
   unsupported_section <- ""
   if (length(unsupported) > 0) {
-    cmds <- sapply(unsupported, function(x) x$analysis_type)
+    cmds <- sapply(unsupported, function(x) .s2r_heading_text(x$analysis_type))
     unsupported_section <- glue::glue('
 ---
 
@@ -1229,7 +1519,7 @@ The following SPSS commands were not automatically converted and may need manual
     rows <- vapply(effective_notes, function(n) {
       lvl <- if (is.list(n)) (n$level %||% "info") else "info"
       msg <- if (is.list(n)) (n$message %||% as.character(n)) else as.character(n)
-      sprintf("| %s | %s |", lvl, gsub("\\|", "\\\\|", msg))
+      sprintf("| %s | %s |", esc_markdown(as.character(lvl)), esc_markdown(as.character(msg)))
     }, character(1))
     paste0(
       "\n\n---\n\n## Conversion Notes\n\n",
@@ -1263,6 +1553,7 @@ sessionInfo()
     style_block,
     setup_chunk,
     helpers_chunk,
+    status_section,
     data_section,
     data_guard_chunk,
     transform_section,
@@ -1271,6 +1562,8 @@ sessionInfo()
     paste(analysis_sections, collapse = "\n\n---\n\n"),
     unsupported_section,
     dynamic_notes_section,
+    "\n\n---\n\n# Did every analysis run?\n\n",
+    status_chunks$closing,
     footer
   ), collapse = "\n")
 
@@ -1282,6 +1575,7 @@ sessionInfo()
 
   list(
     rmd_path = rmd_path,
-    data_path = data_path
+    data_path = data_path,
+    ledger = status_ledger
   )
 }

@@ -1,5 +1,5 @@
 # test-knitr-error-hook.R
-# R-0010 (cross-project capability transfer from JAMOVItoRmarkdown):
+# Same as in the sibling converter:
 # The generated .Rmd setup chunk must install a GLOBAL knitr error hook that
 # downgrades KNOWN jmv/R compatibility errors (attr mismatches, var() on a
 # factor, missing variables/packages) to friendly HTML info-notes, so one

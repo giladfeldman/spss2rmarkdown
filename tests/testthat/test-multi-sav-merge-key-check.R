@@ -1,4 +1,4 @@
-# Regression test for R-0047: the multi-.sav positional merge (see
+# Regression test: the multi-.sav positional merge (see
 # test-multi-sav-merge.R) gates on nrow(.sd) == nrow(data), but equal row
 # counts are not proof of alignment. Two paired .sav files with the SAME N
 # but a DIFFERENT case/sort order pass that gate and get cbind-ed
@@ -59,7 +59,7 @@ test_that("equal-N but differently-sorted secondary .sav is skipped with a loud 
   )
 
   block <- extract_merge_block(res$rmd_path)
-  # Sanity: the emitted code references the ID-pattern guard added for R-0047.
+  # Sanity: the emitted code references the ID-pattern guard.
   expect_true(grepl(".s2r_id_pattern", block, fixed = TRUE))
 
   out <- capture.output(eval(parse(text = block)))
@@ -107,7 +107,7 @@ test_that("no shared ID-like or other column: merge proceeds under the documente
   on.exit(setwd(old_wd), add = TRUE)
 
   # No shared column at all between primary and secondary -- nothing to
-  # verify alignment against. Existing (pre-R-0047) behavior is preserved:
+  # verify alignment against. Existing behavior is preserved:
   # merge on row-count match, but the emitted code now documents the
   # precondition explicitly.
   data <- data.frame(GROUP = c(1, 1, 2, 2), Y = c(5, 6, 7, 8))

@@ -5,3 +5,6 @@
 ^cran-comments\.md$
 ^\.github$
 ^\.Renviron$
+^tools$
+^CITATION\.cff$
+^CONTRIBUTING\.md$

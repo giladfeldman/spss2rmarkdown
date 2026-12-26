@@ -120,13 +120,13 @@ test_that("annotate_filter_state captures the filter var's defining COMPUTE expr
   fi <- which(ct == "FREQUENCIES")
   expect_length(fi, 1)
   expect_equal(parsed[[fi]]$filter_var, "filter_$")
-  # filter_expr is a structured record (R-0042): COMPUTE keeps the expression.
+  # filter_expr is a structured record: COMPUTE keeps the expression.
   expect_true(is.list(parsed[[fi]]$filter_expr))
   expect_equal(parsed[[fi]]$filter_expr$kind, "COMPUTE")
   expect_equal(parsed[[fi]]$filter_expr$expr, "(muslim = 1)")
 })
 
-test_that("annotate_filter_state captures an IF-defined filter's CONDITION, not its RHS (R-0042)", {
+test_that("annotate_filter_state captures an IF-defined filter's CONDITION, not its RHS", {
   # IF (cond) var = rhs.  +  FILTER BY var.  → the filter rule is `cond`, not `rhs`.
   # The old code grabbed the RHS (e.g. 1), making the recomputed column constant so
   # the per-analysis filter kept every row.
@@ -145,7 +145,7 @@ test_that("annotate_filter_state captures an IF-defined filter's CONDITION, not 
   expect_equal(fe$expr, "1")
 })
 
-test_that("per-analysis FILTER block for an IF-defined filter rebuilds if_else(cond, rhs, NA) and subsets correctly (R-0042)", {
+test_that("per-analysis FILTER block for an IF-defined filter rebuilds if_else(cond, rhs, NA) and subsets correctly", {
   sps <- tempfile(fileext = ".sps")
   writeLines(c(
     "IF (age > 18) keep = 1.",

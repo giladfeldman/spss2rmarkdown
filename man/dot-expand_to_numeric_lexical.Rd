@@ -15,9 +15,9 @@
 SPSS's \verb{var1 TO varN} most commonly enumerates a family of names that share
 a common prefix/suffix and differ only by a trailing integer field
 (\verb{item1 TO item10}, \verb{risk01_prep2 TO risk07_prep2}, \verb{Q1a TO Q5a}). When the
-.sav dictionary lookup fails — because the items were COMPUTE-created at
+.sav dictionary lookup fails -- because the items were COMPUTE-created at
 runtime (not in any .sav), or the script is paired with multiple .sav and the
-primary one doesn't hold these vars — we can still reproduce SPSS's intent by
+primary one doesn't hold these vars -- we can still reproduce SPSS's intent by
 expanding that integer field lexically. This is correct for the dominant
 contiguous-numeric idiom and, crucially, stops the literal keyword \code{'TO'} from
 leaking into the generated jmv/dplyr call (which crashes with

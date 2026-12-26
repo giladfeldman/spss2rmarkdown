@@ -45,7 +45,7 @@ test_that("a word-form operator inside a literal stays part of the string", {
   # (Two-character names deliberately: the uppercase pass requires 2+ chars, so
   # a SINGLE-character SPSS variable is left lower case and will not match the
   # upper-cased column the loader produces. That is a separate, pre-existing
-  # defect -- filed in todo.md -- and pinning it here would conflate two bugs.
+  # defect, and pinning it here would conflate two bugs.
   # It is not fixed alongside this one because the uppercase pass runs after R
   # code has already been emitted, where a blanket single-char rule would also
   # hit the `c` in `c(...)`.)

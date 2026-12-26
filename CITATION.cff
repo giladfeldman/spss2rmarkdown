@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "spss2rmarkdown: Convert SPSS syntax files to reproducible R Markdown reports"
+version: "0.4.0"
+license: MIT
+repository-code: "https://github.com/giladfeldman/spss2rmarkdown"
+authors:
+  - family-names: Feldman
+    given-names: Gilad
+    affiliation: University of Innsbruck
+    orcid: "https://orcid.org/0000-0003-2812-6599"
+keywords:
+  - R
+  - R Markdown
+  - reproducibility
+  - replication
+  - SPSS

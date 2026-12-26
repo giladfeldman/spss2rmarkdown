@@ -33,8 +33,11 @@
   gen <- getFromNamespace("generate_rmd", "spss2rmarkdown")
   out_dir <- withr::local_tempdir(.local_envir = parent.frame())
   gen(NULL, "dummy.sav", parsed, conv, output_dir = out_dir)
-  paste(readLines(list.files(out_dir, pattern = "[.]Rmd$", full.names = TRUE)[1],
-                  warn = FALSE), collapse = "\n")
+  txt <- paste(readLines(list.files(out_dir, pattern = "[.]Rmd$", full.names = TRUE)[1],
+                         warn = FALSE), collapse = "\n")
+  # Notes are written as Markdown-escaped text (`site2\.sav`); compare what the
+  # reader of the rendered report sees.
+  gsub("\\\\([^A-Za-z0-9[:space:]])", "\\1", txt)
 }
 
 test_that("a dropped MATCH FILES is named in the report, not silently vanished", {

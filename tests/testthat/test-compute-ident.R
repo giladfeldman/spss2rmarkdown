@@ -1,4 +1,4 @@
-# R-0009 (cross-project, ported from STATA2Rmarkdown's is_valid_r_ident):
+# (ported from STATA2Rmarkdown's is_valid_r_ident):
 # every generated R identifier must be gated through is_valid_r_ident() with a
 # NOTE fallback. normalize_spss_names() maps specials -> "." and X-prefixes
 # numeric-leading names, so for almost any non-empty input it yields a VALID R
@@ -64,14 +64,14 @@ test_that("convert_spss_expression translates $SYSMIS to NA (constant, not funct
   expect_match(convert_spss_expression("MISSING(xx)"), "is.na(XX)", fixed = TRUE)
 })
 
-# R-0096: $SYSMIS was the only bare-$ SPSS system variable handled, so any
+# $SYSMIS was the only bare-$ SPSS system variable handled, so any
 # other bare-$ token (e.g. $CASENUM) still leaked through verbatim and broke
 # the generated R the same way $SYSMIS used to (`unexpected '$'`). $CASENUM is
 # SPSS's per-case sequential row number and is common in real syntax (e.g.
 # `COMPUTE ID = $CASENUM.`, `SELECT IF ($CASENUM <= 100)`); it has a faithful,
 # deterministic R equivalent in dplyr::row_number(), unlike the run-timestamp
 # system variables ($DATE/$DATE11/$JDATE/$TIME) or the output-formatting ones
-# ($LENGTH/$WIDTH), which are excluded -- see NEWS.md / todo.md for why.
+# ($LENGTH/$WIDTH), which are excluded -- see NEWS.md for why.
 #
 # Cross-model review (Sonnet, 2026-08-04) flagged that row_number() only
 # matches true SPSS $CASENUM semantics when no SELECT IF/FILTER/SORT

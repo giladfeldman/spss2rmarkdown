@@ -26,7 +26,7 @@ variable list, we try to recover the canonical form by:
 }
 \details{
 \enumerate{
-\item Exact (case-insensitive) match in \code{sav_vars} — return it.
+\item Exact (case-insensitive) match in \code{sav_vars} -- return it.
 \item 8-char prefix match: find names in \code{sav_vars} whose first 8
 characters match the queried name's first 8 characters. If
 exactly one match, return it. (Multiple matches: ambiguous,
