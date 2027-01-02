@@ -174,6 +174,12 @@ convert_spss_to_r <- function(parsed_command, sav_info, all_var_names = NULL) {
       val <- parsed_command$variables[[key]]
       if (is.character(val) && key %in% var_name_keys) {
         parsed_command$variables[[key]] <- normalize_spss_names(val)
+      } else if (is.list(val) && key %in% c("rank_blocks", "sort_blocks", "method_blocks")) {
+        # Names kept in blocks: without this a `q#1 TO q#3` inside a block is not
+        # found in the (normalized) dictionary and loses variables.
+        parsed_command$variables[[key]] <- lapply(val, function(b) {
+          if (is.character(b)) normalize_spss_names(b) else b
+        })
       }
     }
   }
@@ -2140,8 +2146,11 @@ convert_aggregate <- function(parsed, sav_info) {
   break_clause <- perl_cap("/BREAK\\s*=\\s*([^/\\r\\n]*)", raw)
   break_vars <- character()
   if (!is.null(break_clause) && nzchar(trimws(break_clause))) {
-    break_vars <- trimws(strsplit(trimws(break_clause), "[,[:space:]]+")[[1]])
-    break_vars <- normalize_spss_names(break_vars[nchar(break_vars) > 0])
+    # A direction on a break variable orders the aggregated file only; the group
+    # values are added to the cases here, so it changes nothing and is not a name.
+    break_list <- .spss_directed_varlist(break_clause)
+    if (!break_list$ok) return(convert_unsupported(parsed, sav_info))
+    break_vars <- normalize_spss_names(as.character(unlist(break_list$blocks)))
   }
 
   # Aggregate assignments: /newvar = FUNC(args). Scan every "/name = FUNC(...)".
@@ -2544,33 +2553,44 @@ convert_rank <- function(parsed, sav_info) {
   }
 
   groups <- normalize_spss_names(parsed$variables$rank_groups %||% character())
-  direction <- parsed$variables$rank_direction %||% "A"
-  desc_wrap <- function(v) if (toupper(direction) == "D") sprintf("dplyr::desc(%s)", v) else v
+  blocks <- parsed$variables$rank_blocks %||% list(vars)
+  direction <- rep_len(toupper(parsed$variables$rank_direction %||% "A"), length(blocks))
+  directions <- rep(direction, lengths(blocks))
+  vars <- normalize_spss_names(as.character(unlist(blocks)))
+
+  if (isTRUE(parsed$variables$rank_unread) || any(c(vars, groups) == "TO") ||
+      !all(directions %in% c("A", "D"))) {
+    return(list(
+      r_code = esc_r_comment(paste0("RANK: Could not parse - ", parsed$raw)),
+      packages = character(), analysis_type = "Rank Cases", is_transformation = TRUE,
+      conv_status = "not_converted",
+      conv_detail = paste(
+        "The converter could not read the variable list or the directions of this",
+        "RANK command, so no rank variable is created.")))
+  }
+
+  # (D) gives the smallest rank to the largest score, so the score is negated
+  # (xtfrm() gives the numeric sort key, also for a date or a factor). SPSS leaves
+  # the order of the cases as it is, so nothing is sorted here.
+  rank_expr <- function(ref, d) {
+    sprintf("rank(%s, na.last = 'keep')", if (d == "D") sprintf("-xtfrm(%s)", ref) else ref)
+  }
+  label <- paste(sprintf("%s (%s)", vars, directions), collapse = " ")
 
   if (length(groups) > 0) {
-    # RANK var BY group (A) -> arrange + group_by + mutate(rank())
-    group_str <- paste(groups, collapse = ", ")
-    arrange_args <- paste(c(groups, sapply(vars, desc_wrap)), collapse = ", ")
-    rank_exprs <- vapply(vars, function(v) {
-      sprintf("R%s = rank(%s, na.last = 'keep')", v, v)
-    }, character(1))
-    mutate_args <- paste(rank_exprs, collapse = ",\n    ")
-    r_code <- glue::glue('# RANK {paste(vars, collapse=" ")} BY {paste(groups, collapse=" ")} ({direction})
-data <- data |>
-  dplyr::arrange({arrange_args}) |>
-  dplyr::group_by({group_str}) |>
-  dplyr::mutate(
-    {mutate_args}
-  ) |>
-  dplyr::ungroup()')
+    refs <- sprintf(".data[['%s']]", vars)
+    rank_exprs <- sprintf("    `R%s` = %s", vars, mapply(rank_expr, refs, directions))
+    r_code <- paste0(
+      "# RANK ", label, " BY ", paste(groups, collapse = " "), "\n",
+      "data <- data |>\n",
+      "  dplyr::group_by(", paste(sprintf("`%s`", groups), collapse = ", "), ") |>\n",
+      "  dplyr::mutate(\n", paste(rank_exprs, collapse = ",\n"), "\n  ) |>\n",
+      "  dplyr::ungroup()")
   } else {
-    # Simple case: RANK var [(A)|(D)]
-    rank_exprs <- vapply(vars, function(v) {
-      x <- if (toupper(direction) == "D") sprintf("-data[['%s']]", v) else sprintf("data[['%s']]", v)
-      sprintf("data[['R%s']] <- rank(%s, na.last = 'keep')", v, x)
-    }, character(1))
-    r_code <- paste(c(sprintf("# RANK: Create rank variables (direction=%s)", direction),
-                      rank_exprs), collapse = "\n")
+    refs <- sprintf("data[['%s']]", vars)
+    r_code <- paste(c(paste0("# RANK ", label),
+                      sprintf("data[['R%s']] <- %s", vars, mapply(rank_expr, refs, directions))),
+                    collapse = "\n")
   }
 
   list(r_code = r_code, packages = if (length(groups) > 0) "dplyr" else character(),
@@ -2981,19 +3001,21 @@ data <- data |>
 }
 
 convert_sort_cases <- function(parsed, sav_info) {
-  vars_match <- sub("^SORT\\s+CASES\\s+(BY\\s+)?", "", parsed$raw, ignore.case = TRUE)
-  vars <- strsplit(vars_match, "[,[:space:]]+")[[1]]
-  vars <- vars[vars != ""]
-  vars <- normalize_spss_names(vars)
+  v <- parsed$variables
+  blocks <- v$sort_blocks %||% list()
+  vars <- normalize_spss_names(as.character(unlist(blocks)))
+  directions <- rep(as.character(v$sort_direction), lengths(blocks))
 
-  vars_expr <- sapply(vars, function(v) {
-    if (grepl("\\(D\\)", v, ignore.case = TRUE)) {
-      v_clean <- sub("\\(D\\)", "", v, ignore.case = TRUE)
-      paste0("dplyr::desc(", v_clean, ")")
-    } else {
-      sub("\\(A\\)", "", v, ignore.case = TRUE)
-    }
-  })
+  if (isTRUE(v$sort_unread) || !length(vars) || any(vars == "TO")) {
+    return(list(
+      r_code = esc_r_comment(paste0("SORT CASES: Could not parse - ", parsed$raw)),
+      packages = character(), analysis_type = "Sort Cases", is_transformation = TRUE,
+      conv_status = "not_converted",
+      conv_detail = paste(
+        "The converter could not read the variable list or the directions of this",
+        "SORT CASES command, so the cases are not sorted.")))
+  }
+  vars_expr <- ifelse(directions == "D", paste0("dplyr::desc(", vars, ")"), vars)
 
   r_code <- glue::glue('
 data <- data |>

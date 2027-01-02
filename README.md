@@ -13,7 +13,7 @@ Part of a family of converters with a shared design: `jamovi2rmarkdown`, `jasp2r
 `stata2rmarkdown` and the shared-core package `stat2rmarkdown` (all at
 <https://github.com/giladfeldman>).
 
-Version 0.4.0 · MIT licence · R >= 4.1.0
+Version 0.4.1 · MIT licence · R >= 4.1.0
 
 **Principle: the converter converts the syntax, it does not repair it.** If SPSS itself would
 fail on a command (an undefined variable, say), the generated report shows that failure rather
@@ -274,7 +274,7 @@ checkout (`testthat::test_local()`).
 See [`CITATION.cff`](CITATION.cff):
 
 > Feldman, G. (2026). *spss2rmarkdown: Convert SPSS syntax files to reproducible R Markdown
-> reports* (Version 0.4.0) [R package]. https://github.com/giladfeldman/spss2rmarkdown
+> reports* (Version 0.4.1) [R package]. https://github.com/giladfeldman/spss2rmarkdown
 
 ## Contributing
 

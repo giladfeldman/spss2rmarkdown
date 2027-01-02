@@ -1446,37 +1446,34 @@ extract_variables <- function(cmd, command_type) {
     result$all <- c(result$y, result$x, result$m, result$w)
 
   } else if (command_type == "RANK") {
-    # RANK [VARIABLES=] var1 var2 ... [BY group1 group2] [(A)|(D)] [ /options ]
-    body <- sub("^RANK\\s+(VARIABLES\\s*=\\s*)?", "", cmd, ignore.case = TRUE)
+    # RANK [VARIABLES=] varlist [(A)|(D)] [varlist [(A)|(D)] ...] [BY groups] [/ options]
+    # A direction stands after the variables it ranks and before BY, and it covers
+    # every variable back to the previous direction. The variables are kept in
+    # blocks, one direction per block, so that a TO range inside a block still
+    # expands with the direction it was written with.
+    body <- sub("^RANK\\s+(VAR[A-Z]*\\s*=\\s*)?", "", cmd, ignore.case = TRUE)
     # Strip subcommands (everything after the first /)
-    body <- sub("\\s*/.*", "", body)
-    body <- trimws(body)
+    body <- trimws(sub("\\s*/.*", "", body))
+    sides <- strsplit(body, "(?i)\\bBY\\b", perl = TRUE)[[1]]
+    lst <- .spss_directed_varlist(if (length(sides)) sides[[1]] else "")
+    groups <- if (length(sides) > 1L) {
+      trimws(strsplit(trimws(paste(sides[-1L], collapse = " ")), "[,[:space:]]+")[[1]])
+    } else character()
+    groups <- groups[nchar(groups) > 0]
+    result$rank_blocks <- lst$blocks
+    result$rank_direction <- lst$directions
+    result$rank_vars <- as.character(unlist(lst$blocks))
+    result$rank_groups <- groups
+    result$rank_unread <- !lst$ok || length(sides) > 2L || any(grepl("[()=]", groups)) ||
+      (length(sides) == 2L && !length(groups))
+    result$all <- c(result$rank_vars, result$rank_groups)
 
-    # Capture trailing direction flag (A) or (D); default ascending
-    direction <- "A"
-    dir_match <- regmatches(body, regexec("\\(\\s*([AD])\\s*\\)\\s*$", body, ignore.case = TRUE))[[1]]
-    if (length(dir_match) >= 2) {
-      direction <- toupper(trimws(dir_match[2]))
-      body <- sub("\\(\\s*[AD]\\s*\\)\\s*$", "", body, ignore.case = TRUE)
-      body <- trimws(body)
-    }
-    result$rank_direction <- direction
-
-    # Split on BY (case-insensitive)
-    if (grepl("\\bBY\\b", body, ignore.case = TRUE)) {
-      sides <- strsplit(body, "(?i)\\bBY\\b", perl = TRUE)[[1]]
-      vars <- trimws(strsplit(trimws(sides[1]), "[,[:space:]]+")[[1]])
-      groups <- trimws(strsplit(trimws(sides[2]), "[,[:space:]]+")[[1]])
-      vars <- vars[nchar(vars) > 0]
-      groups <- groups[nchar(groups) > 0]
-      result$rank_groups <- groups
-    } else {
-      vars <- trimws(strsplit(body, "[,[:space:]]+")[[1]])
-      vars <- vars[nchar(vars) > 0]
-      result$rank_groups <- character()
-    }
-    result$all <- c(vars, result$rank_groups)
-    result$rank_vars <- vars
+  } else if (command_type == "SORT CASES") {
+    body <- sub("^SORT\\s+CASES\\s+(BY\\s+)?", "", cmd, ignore.case = TRUE)
+    lst <- .spss_directed_varlist(trimws(sub("\\s*/.*", "", body)))
+    result$sort_blocks <- lst$blocks
+    result$sort_direction <- lst$directions
+    result$sort_unread <- !lst$ok
 
   } else if (command_type == "EXAMINE") {
     # EXAMINE VARIABLES = dv1 dv2 ... [BY factor1 [BY factor2 ...]] [/subcmds]
@@ -1637,6 +1634,39 @@ split_corr_variables_clause <- function(clause) {
     lhs <- take_by(clause)
     list(x = toks(lhs$head), y = character(), controls = lhs$ctrl)
   }
+}
+
+# A variable list with sort directions, as RANK, SORT CASES and AGGREGATE /BREAK
+# write it: `A B (D) C (A) E`. A direction covers every variable before it, back to
+# the previous direction; variables after the last one are ascending. Returns the
+# variables in blocks, one "A"/"D" per block, and `ok`: FALSE when the text holds
+# something that is neither a name nor a direction, so the caller can refuse it.
+.spss_directed_varlist <- function(text) {
+  tokens <- regmatches(text, gregexpr("\\([^()]*\\)|[^()[:space:],]+|[()]", text))[[1]]
+  blocks <- list()
+  directions <- character()
+  current <- character()
+  ok <- TRUE
+  for (tok in tokens) {
+    if (!grepl("[()]", tok)) {
+      if (grepl("=", tok, fixed = TRUE)) ok <- FALSE
+      current <- c(current, tok)
+      next
+    }
+    dir <- toupper(gsub("[()[:space:]]", "", tok))
+    if (!dir %in% c("A", "D") || !length(current)) {
+      ok <- FALSE
+      next
+    }
+    blocks[[length(blocks) + 1L]] <- current
+    directions <- c(directions, dir)
+    current <- character()
+  }
+  if (length(current)) {
+    blocks[[length(blocks) + 1L]] <- current
+    directions <- c(directions, "A")
+  }
+  list(blocks = blocks, directions = directions, ok = ok && length(blocks) > 0L)
 }
 
 #' Extract the VARIABLES= clause

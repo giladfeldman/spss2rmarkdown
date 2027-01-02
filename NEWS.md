@@ -1,3 +1,19 @@
+# spss2rmarkdown 0.4.1
+
+Numbers that change:
+
+* `RANK ... (D) BY group` gives the smallest rank to the largest score within each group (the
+  direction was ignored and the ranks were ascending). Each variable keeps its own `(A)` or
+  `(D)`, and the order of the cases stays as it was.
+* `SORT CASES` follows the direction of each variable, also when it is written after a space.
+* `TO` ranges in `REGRESSION` blocks include every variable when the names hold special
+  characters such as `#` or `@`.
+
+Status and safety:
+
+* A direction on an `AGGREGATE /BREAK` variable is no longer read as a variable name.
+* A `RANK` or `SORT CASES` command that cannot be read is reported as not converted.
+
 # spss2rmarkdown 0.4.0
 
 Numbers that change:

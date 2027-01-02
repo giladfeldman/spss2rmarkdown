@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 type: software
 title: "spss2rmarkdown: Convert SPSS syntax files to reproducible R Markdown reports"
-version: "0.4.0"
+version: "0.4.1"
 license: MIT
 repository-code: "https://github.com/giladfeldman/spss2rmarkdown"
 authors:
